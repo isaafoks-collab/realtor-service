@@ -68,12 +68,67 @@ def owner_ids_from_html(text):
             owners.add(match.group(1))
     return owners
 
+def offers_from_html(text):
+    """Полные офферы из встроенного состояния страницы поиска ЦИАН.
+
+    ЦИАН кладёт их в window._cianConfig['frontend-serp'] -> initialState
+    -> results.offers. Если разметка изменилась — возвращаем [] и caller
+    откатывается на старый сбор по regex-идентификаторам.
+    """
+    marker = "window._cianConfig['frontend-serp']"
+    pos = 0
+    while True:
+        pos = text.find(marker, pos)
+        if pos < 0:
+            return []
+        starts = []
+        concat = text.find(".concat(", pos)
+        if concat >= 0:
+            starts.append(concat + len(".concat("))
+        eq = text.find("=", pos)
+        if eq >= 0:
+            starts.append(eq + 1)
+        for start in starts:
+            while start < len(text) and text[start] in " \t\r\n":
+                start += 1
+            try:
+                arr, _ = json.JSONDecoder().raw_decode(text[start:])
+            except ValueError:
+                continue
+            if not isinstance(arr, list):
+                continue
+            for entry in arr:
+                if not isinstance(entry, dict) or entry.get("key") != "initialState":
+                    continue
+                value = entry.get("value")
+                results = value.get("results") if isinstance(value, dict) else None
+                offers = results.get("offers") if isinstance(results, dict) else None
+                if not isinstance(offers, list):
+                    continue
+                out = []
+                for offer in offers:
+                    if not isinstance(offer, dict):
+                        continue
+                    oid = offer.get("id") or offer.get("cianId")
+                    if oid:
+                        offer["id"] = oid
+                        out.append(offer)
+                if out:
+                    return out
+        pos += len(marker)
+
+
 def fetch_city_html(sess, slug, page, label):
     url = "https://%s.cian.ru/kupit-kvartiru/?p=%d" % (slug, page)
     for attempt in range(2):
         try:
             r = sess.get(url, timeout=25)
             if r.status_code == 200:
+                offers = offers_from_html(r.text)
+                if offers:
+                    owners = owner_ids_from_html(r.text)
+                    owners.update(str(o["id"]) for o in offers if o.get("isByHomeowner"))
+                    return offers, owners
                 ids = re.findall(r"/sale/flat/(\d+)/", r.text)
                 if ids:
                     owners = owner_ids_from_html(r.text)
@@ -100,11 +155,34 @@ def collect_city_html(sess, city, listings, owners, seen, log=print, fetch=None)
         return
     new = 0
     for it in items:
-        lid = it["id"]
+        if not isinstance(it, dict):
+            continue
+        lid = str(it.get("id") or "")
+        if not lid:
+            continue
+        payload = it.get("raw")
+        if not isinstance(payload, dict) or not payload:
+            payload = it
         if lid not in seen:
             seen.add(lid)
-            listings[lid] = {"city": city, "raw": it}
+            prev = {}
             new += 1
+        else:
+            prev = listings.get(lid)
+            if not isinstance(prev, dict):
+                prev = {}
+        old_raw = prev.get("raw")
+        # Старый ID-only формат: не затираем уже собранный полный raw.
+        if (isinstance(payload.get("raw"), dict) and not payload.get("raw")
+                and isinstance(old_raw, dict) and old_raw):
+            payload = old_raw
+        elif isinstance(old_raw, dict) and old_raw:
+            merged = dict(old_raw)
+            merged.update(payload)
+            payload = merged
+        prev["city"] = city
+        prev["raw"] = payload
+        listings[lid] = prev
         if lid in owner_ids:
             owners[lid] = city
     log("[OK] %s: найдено=%d, новых=%d, собственников=%d" % (city, len(items), new, len(owner_ids)))

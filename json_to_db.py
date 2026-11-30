@@ -1,14 +1,31 @@
 ﻿# -*- coding: utf-8 -*-
-"""Конвертер v3: ЦИАН через owners+raw, Яндекс через поля записи, метки не понижаются."""
+"""Конвертер v3: ЦИАН через owners+raw, Яндекс через поля записи, метки не понижаются.
+
+Контакты (phone / phone_is_calltracking / address / photo_url) берутся из contacts.py:
+только то, что реально есть в оффере, иначе None. Новые значения не затирают
+уже известные: в JSON не всегда полный raw, а база уже может быть богаче.
+"""
 import json
 import sqlite3
 from datetime import datetime, timezone
 
+from contacts import contacts_of
 from geo import normalize
 
 
 def utc_now_iso():
     return datetime.now(timezone.utc).isoformat()
+
+
+def hours_since(iso_text):
+    """Сколько часов прошло с ISO-метки. Невалидная метка -> None."""
+    try:
+        moment = datetime.fromisoformat(str(iso_text).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - moment).total_seconds() / 3600.0
 
 data = json.load(open("data/listings.json", encoding="utf-8"))
 listings = data.get("listings", data)
@@ -37,12 +54,17 @@ CREATE TABLE IF NOT EXISTS listings (
     source TEXT,
     published_at TEXT,
     detected_at TEXT,
-    sent_at TEXT
+    sent_at TEXT,
+    phone TEXT,
+    phone_is_calltracking INTEGER,
+    address TEXT,
+    photo_url TEXT
 )
 """)
 conn.commit()
 cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
-for extra in ("floors_total", "source", "region"):
+for extra in ("floors_total", "source", "region",
+              "phone", "phone_is_calltracking", "address", "photo_url"):
     if extra not in cols:
         conn.execute("ALTER TABLE listings ADD COLUMN %s" % extra)
 
@@ -67,7 +89,8 @@ def num(v, cast=int):
         return None
 
 
-new_cnt = upd_cnt = own_cnt = 0
+new_cnt = upd_cnt = own_cnt = ph_cnt = 0
+now_iso = utc_now_iso()
 for lid, rec in listings.items():
     rec = rec or {}
     raw = rec.get("raw") or {}
@@ -76,7 +99,8 @@ for lid, rec in listings.items():
         url = url.split("mlSearchSessionGuid")[0].rstrip("?&")
     old = conn.execute(
         "SELECT price, first_seen, price_dropped, is_owner, agent_risk, "
-        "detected_at, sent_at, published_at "
+        "detected_at, sent_at, published_at, phone, phone_is_calltracking, "
+        "address, photo_url "
         "FROM listings WHERE url=?", (url,)).fetchone()
 
     price = num(rec.get("price") or dig(raw, "price") or dig(raw, "bargainTerms.price"))
@@ -114,17 +138,62 @@ for lid, rec in listings.items():
         published_at = rec.get("published")
 
     city, region = normalize(rec.get("city"))
+
+    # Контакты: новое значение или уже известное (JSON не всегда полнее базы).
+    phone, ct, address, photo = contacts_of(rec)
+    if old:
+        phone = phone or old[8]
+        ct = old[9] if ct is None else ct
+        address = address or old[10]
+        photo = photo or old[11]
+    # Флаг коллтрекинга осмыслен только при наличии номера.
+    if not phone:
+        ct = None
+
+    # UPSERT, а не INSERT OR REPLACE: REPLACE удаляет строку и обнуляет
+    # колонки, которых нет в списке (обогащение поиска). DO UPDATE трогает
+    # только перечисленные поля и сохраняет остальное.
     conn.execute(
-        "INSERT OR REPLACE INTO listings "
+        "INSERT INTO listings "
         "(url, city, region, title, price, rooms, area, author_type, is_owner, "
         " first_seen, last_seen, price_dropped, agent_risk, floor, floors_total, source, "
-        " published_at, detected_at, sent_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " published_at, detected_at, sent_at, "
+        " phone, phone_is_calltracking, address, photo_url) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(url) DO UPDATE SET "
+        " city=excluded.city, region=excluded.region, title=excluded.title, "
+        " price=excluded.price, rooms=excluded.rooms, area=excluded.area, "
+        " author_type=excluded.author_type, is_owner=excluded.is_owner, "
+        " first_seen=excluded.first_seen, last_seen=excluded.last_seen, "
+        " price_dropped=excluded.price_dropped, agent_risk=excluded.agent_risk, "
+        " floor=excluded.floor, floors_total=excluded.floors_total, "
+        " source=excluded.source, published_at=excluded.published_at, "
+        " detected_at=excluded.detected_at, sent_at=excluded.sent_at, "
+        " phone=excluded.phone, "
+        " phone_is_calltracking=excluded.phone_is_calltracking, "
+        " address=excluded.address, photo_url=excluded.photo_url",
         (url, city, region,
          (rec.get("address") or (rec.get("description") or "")[:80] or "")[:120],
          price, rooms, area, author_type, is_owner,
          first_seen, rec.get("last_seen"), dropped, risk, floor, ftot, source,
-         published_at, detected_at, sent_at))
+         published_at, detected_at, sent_at,
+         phone, ct, address, photo))
+
+    # Динамика цены: точка, если цена изменилась или прошло больше 24 часов.
+    if price is not None:
+        last = conn.execute(
+            "SELECT price, captured_at FROM price_history WHERE listing_id=? "
+            "ORDER BY captured_at DESC LIMIT 1", (url,)).fetchone()
+        hours = hours_since(last[1]) if last else None
+        if last is None or last[0] != price or hours is None or hours > 24:
+            before = conn.total_changes
+            conn.execute(
+                "INSERT OR IGNORE INTO price_history "
+                "(listing_id, price, captured_at) VALUES (?,?,?)",
+                (url, price, now_iso))
+            if conn.total_changes > before:
+                ph_cnt += 1
+
     if old:
         upd_cnt += 1
     else:
@@ -136,8 +205,8 @@ conn.commit()
 total = conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0]
 own_total = conn.execute("SELECT COUNT(*) FROM listings WHERE is_owner=1").fetchone()[0]
 fl_total = conn.execute("SELECT COUNT(*) FROM listings WHERE floor IS NOT NULL").fetchone()[0]
-print("ИТОГ: новых=%d, обновлено=%d, всего=%d, is_owner=1=%d, с этажом=%d" %
-      (new_cnt, upd_cnt, total, own_total, fl_total))
+print("ИТОГ: новых=%d, обновлено=%d, всего=%d, is_owner=1=%d, с этажом=%d, точек цены=%d" %
+      (new_cnt, upd_cnt, total, own_total, fl_total, ph_cnt))
 
 for src in ("yandex", "cian"):
     r = conn.execute(
@@ -145,4 +214,10 @@ for src in ("yandex", "cian"):
         "SUM(floor IS NOT NULL), SUM(is_owner=1) FROM listings WHERE source=?", (src,)).fetchone()
     print("%s: всего=%s, с ценой=%s, с комнатами=%s, с этажом=%s, частников=%s" %
           (src, r[0], r[1], r[2], r[3], r[4]))
+    c = conn.execute(
+        "SELECT SUM(phone IS NOT NULL), SUM(phone_is_calltracking=1), "
+        "SUM(address IS NOT NULL), SUM(photo_url IS NOT NULL) "
+        "FROM listings WHERE source=?", (src,)).fetchone()
+    print("%s: телефоны=%s, коллтрекинг=%s, адреса=%s, фото=%s" %
+          (src, c[0] or 0, c[1] or 0, c[2] or 0, c[3] or 0))
 conn.close()

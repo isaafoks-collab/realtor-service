@@ -458,7 +458,9 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         params = {k: v[0] for k, v in parse_qs(parsed.query).items()}
         try:
-            if parsed.path == "/api/search":
+            if parsed.path == "/healthz":
+                self._healthz()
+            elif parsed.path == "/api/search":
                 self._api_search(params)
             elif parsed.path in ("/", "/index.html"):
                 self._send(200, render_page(self.db_path, params), "text/html")
@@ -466,6 +468,25 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, "не найдено", "text/plain")
         except Exception as error:  # noqa: BLE001 - отдаём ошибку, а не молчим
             self._send(500, "ошибка: %s" % error, "text/plain")
+
+    def _healthz(self):
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=5)
+            try:
+                listings = conn.execute(
+                    "SELECT COUNT(*) FROM listings").fetchone()[0]
+                journal = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            finally:
+                conn.close()
+            body = {"status": "ok", "db": os.path.basename(self.db_path),
+                    "listings": listings, "journal_mode": journal}
+            self._send(200, json.dumps(body, ensure_ascii=False),
+                       "application/json")
+        except Exception as error:  # noqa: BLE001 - healthz говорит правду
+            body = {"status": "error", "db": os.path.basename(self.db_path),
+                    "error": str(error)}
+            self._send(503, json.dumps(body, ensure_ascii=False),
+                       "application/json")
 
     def _api_search(self, params):
         rooms = params.get("rooms") or None

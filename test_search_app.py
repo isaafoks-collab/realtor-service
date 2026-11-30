@@ -373,6 +373,29 @@ class TestHttp(unittest.TestCase):
             urllib.request.urlopen(url, timeout=10)
         self.assertEqual(ctx.exception.code, 400)
 
+    def test_healthz(self):
+        url = "http://127.0.0.1:%d/healthz" % self.port
+        with urllib.request.urlopen(url, timeout=10) as response:
+            self.assertEqual(response.status, 200)
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["listings"], 1)
+        self.assertIn(payload["journal_mode"], ("wal", "memory", "delete"))
+
+    def test_healthz_missing_db(self):
+        original = webapp.Handler.db_path
+        webapp.Handler.db_path = os.path.join(self.tmp, "absent.db")
+        try:
+            url = "http://127.0.0.1:%d/healthz" % self.port
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(url, timeout=10)
+            self.assertEqual(ctx.exception.code, 503)
+            payload = json.loads(ctx.exception.read().decode("utf-8"))
+            self.assertEqual(payload["status"], "error")
+            ctx.exception.close()
+        finally:
+            webapp.Handler.db_path = original
+
     def test_page(self):
         city = urllib.parse.quote("Одинцово")
         url = "http://127.0.0.1:%d/?city=%s" % (self.port, city)

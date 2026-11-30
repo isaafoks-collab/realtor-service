@@ -1,0 +1,45 @@
+{
+  "project": "realtor-service",
+  "updated_at": "2026-11-30T20:08:52+03:00",
+  "phase": "F0",
+  "status": "done",
+  "last_commit": "c33c210",
+  "phases": {
+    "F0": {
+      "status": "done",
+      "notes": "master plan, checkpoint, /healthz, WAL, backups ignore, roles"
+    },
+    "F1": {
+      "status": "pending",
+      "notes": "owner_classifier guillotine + incident test + /api/search verdict=1"
+    },
+    "F3": {
+      "status": "not_started",
+      "notes": "состав фазы уточняет мастер; кросс-ревью Z"
+    },
+    "F4": {
+      "status": "pre-done",
+      "notes": "pre-done, требует привязки к фазам: contacts, enrich, price_history, webapp/search"
+    },
+    "F6": {
+      "status": "pending",
+      "owner": "Z",
+      "notes": "Mini App, «Первый звонок», access-коды"
+    },
+    "F7": {
+      "status": "pending",
+      "notes": "деплой"
+    },
+    "F9": {
+      "status": "pending",
+      "owner": "Z",
+      "notes": "приёмка"
+    }
+  },
+  "counters": {},
+  "notes": [
+    "pipeline+search закрыт до F-фаз коммитом c33c210",
+    "F4-содержимое сделано ранее: требует привязки к фазам",
+    "most/ — другой проект, не трогать и не коммитить"
+  ]
+}

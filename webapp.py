@@ -99,7 +99,9 @@ def balcony_label(balconies, loggias):
 # --- Поиск ------------------------------------------------------------------
 
 def _filters(city, rooms):
-    where = ["price IS NOT NULL"]
+    # В поиск попадают только подтверждённые собственники (verdict=1).
+    # Агенты (2) и «не знаем» (-1) остаются в базе, но не в выдаче.
+    where = ["price IS NOT NULL", "verdict = 1"]
     params = []
     if city:
         where.append("city = ?")

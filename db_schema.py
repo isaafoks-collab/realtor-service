@@ -47,6 +47,13 @@ LISTINGS_SEARCH = (
     "deal_flags TEXT",
 )
 
+# Гильотина владельца (F1): verdict=1 собственник, 2 агент/агентство,
+# -1 недостаточно данных. verdict_rules — какие правила сработали.
+LISTINGS_VERDICT = (
+    "verdict INTEGER",
+    "verdict_rules TEXT",
+)
+
 PRICE_HISTORY_SQL = (
     "CREATE TABLE IF NOT EXISTS price_history ("
     " id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -101,7 +108,9 @@ _TABLE_SQL = (
     " description_short TEXT,"
     " condition_notes TEXT,"
     " newbuilding_status TEXT,"
-    " deal_flags TEXT"
+    " deal_flags TEXT,"
+    " verdict INTEGER,"
+    " verdict_rules TEXT"
     ")"
 )
 
@@ -122,6 +131,13 @@ def ensure(conn):
     for decl in LISTINGS_SEARCH:
         if decl.split()[0] not in cols:
             conn.execute("ALTER TABLE listings ADD COLUMN %s" % decl)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
+    for decl in LISTINGS_VERDICT:
+        if decl.split()[0] not in cols:
+            conn.execute("ALTER TABLE listings ADD COLUMN %s" % decl)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_listings_verdict "
+        "ON listings(verdict)")
     conn.execute(PRICE_HISTORY_SQL)
     conn.execute(PRICE_HISTORY_INDEX_SQL)
     conn.execute(

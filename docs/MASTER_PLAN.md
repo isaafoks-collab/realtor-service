@@ -41,7 +41,7 @@
 | Фаза | Содержание | Статус |
 |---|---|---|
 | **F0** | Master plan, checkpoint, `GET /healthz`, WAL, `.gitignore` для `backups/`, роли | done |
-| **F1** | Гильотина `owner_classifier` по всем лотам, `verdict`/`verdict_rules`, тест `test_incident_odintsovo_10`, фильтр `/api/search` только `verdict=1` | pending |
+| **F1** | Гильотина `owner_classifier` по всем лотам, `verdict`/`verdict_rules`, тест `test_incident_odintsovo_10`, фильтр `/api/search` только `verdict=1` | done |
 | **F3** | Код фазы F3 (состав уточняет мастер); кросс-ревью делает Z | not started |
 | **F4** | Поиск/контент: контакты, enrich, price_history, webapp — сделаны до F-фаз | pre-done, требует привязки к фазам |
 | **F6** | Mini App, «Первый звонок», access-коды | pending (Z) |

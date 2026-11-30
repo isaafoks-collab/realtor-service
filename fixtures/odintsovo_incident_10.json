@@ -1,0 +1,252 @@
+[
+  {
+    "id": "336438209",
+    "url": "https://www.cian.ru/sale/flat/336438209/",
+    "city": "Одинцово",
+    "price": 6500000,
+    "rooms": "1",
+    "author_type": null,
+    "is_owner": 0,
+    "agent_risk": 0,
+    "is_by_homeowner": 0,
+    "is_calltracking_enabled": 1,
+    "phone": "+79326910428",
+    "phone_is_calltracking": 1,
+    "description_short": "Продается уютная малогабаритная квартира в историческом  центре г. Одинцово! Рядом с домом самое популярное место досуга",
+    "raw": {
+      "isByHomeowner": false,
+      "isCalltrackingEnabled": true,
+      "user": {
+        "isAgent": true,
+        "userType": "realtor_not_commerce",
+        "agencyName": "Инна Павлова",
+        "cianUserId": "10956541"
+      }
+    }
+  },
+  {
+    "id": "200661297",
+    "url": "https://www.cian.ru/sale/flat/200661297/",
+    "city": "Одинцово",
+    "price": 8500000,
+    "rooms": "2",
+    "author_type": null,
+    "is_owner": 0,
+    "agent_risk": 0,
+    "is_by_homeowner": 0,
+    "is_calltracking_enabled": 1,
+    "phone": "+79856138390",
+    "phone_is_calltracking": 1,
+    "description_short": "ВНЕСЁН АВАНС до 30 ноября. Свободная продажа, Один собственник. Более 10 лет в собственности. Ипотека возможна.",
+    "raw": {
+      "isByHomeowner": false,
+      "isCalltrackingEnabled": true,
+      "user": {
+        "isAgent": true,
+        "userType": "realtor_based",
+        "agencyName": null,
+        "cianUserId": "74402"
+      }
+    }
+  },
+  {
+    "id": "334318385",
+    "url": "https://www.cian.ru/sale/flat/334318385/",
+    "city": "Одинцово",
+    "price": 8920000,
+    "rooms": "2",
+    "author_type": null,
+    "is_owner": 0,
+    "agent_risk": 0,
+    "is_by_homeowner": 0,
+    "is_calltracking_enabled": 1,
+    "phone": "+79803960800",
+    "phone_is_calltracking": 1,
+    "description_short": "Без торга.\n\n2-комнатная квартира с очень удачной планировкой. Комнаты изолированные, раздельный санузел, большой балкон.",
+    "raw": {
+      "isByHomeowner": false,
+      "isCalltrackingEnabled": true,
+      "user": {
+        "isAgent": true,
+        "userType": "realtor_based",
+        "agencyName": "Наталья Болле-Смирнова",
+        "cianUserId": "332136"
+      }
+    }
+  },
+  {
+    "id": "336113385",
+    "url": "https://www.cian.ru/sale/flat/336113385/",
+    "city": "Одинцово",
+    "price": 9200000,
+    "rooms": "2",
+    "author_type": null,
+    "is_owner": 0,
+    "agent_risk": 0,
+    "is_by_homeowner": 0,
+    "is_calltracking_enabled": 1,
+    "phone": "+79166082580",
+    "phone_is_calltracking": 1,
+    "description_short": "Светлая двухкомнатная квартира на 12-м этаже 14-этажного блочного дома по адресу: г. Одинцово, ул. Северная, д. 30 — теп",
+    "raw": {
+      "isByHomeowner": false,
+      "isCalltrackingEnabled": true,
+      "user": {
+        "isAgent": true,
+        "userType": "realtor_not_commerce",
+        "agencyName": "Анна Маркина",
+        "cianUserId": "72395835"
+      }
+    }
+  },
+  {
+    "id": "336755425",
+    "url": "https://www.cian.ru/sale/flat/336755425/",
+    "city": "Одинцово",
+    "price": 9800000,
+    "rooms": "2",
+    "author_type": null,
+    "is_owner": 0,
+    "agent_risk": 0,
+    "is_by_homeowner": 0,
+    "is_calltracking_enabled": 1,
+    "phone": "+79813732650",
+    "phone_is_calltracking": 1,
+    "description_short": "Продаётся уютная двухкомнатная квартира в самом сердце Одинцовского района Московской области — в городе Одинцово, на ул",
+    "raw": {
+      "isByHomeowner": false,
+      "isCalltrackingEnabled": true,
+      "user": {
+        "isAgent": false,
+        "userType": "realtor_not_commerce",
+        "agencyName": null,
+        "cianUserId": "249499"
+      }
+    }
+  },
+  {
+    "id": "337000767",
+    "url": "https://www.cian.ru/sale/flat/337000767/",
+    "city": "Одинцово",
+    "price": 10700000,
+    "rooms": "1",
+    "author_type": null,
+    "is_owner": 0,
+    "agent_risk": 0,
+    "is_by_homeowner": 0,
+    "is_calltracking_enabled": 1,
+    "phone": "+79862540917",
+    "phone_is_calltracking": 1,
+    "description_short": "За квартиру внесен задаток.\n1-комнатная квартира в пешей доступности от ж/д станции. Отличное расположение - тихо, вся и",
+    "raw": {
+      "isByHomeowner": false,
+      "isCalltrackingEnabled": true,
+      "user": {
+        "isAgent": true,
+        "userType": "realtor_based",
+        "agencyName": "Алексей Авдашкин",
+        "cianUserId": "24259"
+      }
+    }
+  },
+  {
+    "id": "334457720",
+    "url": "https://www.cian.ru/sale/flat/334457720/",
+    "city": "Одинцово",
+    "price": 10819000,
+    "rooms": "1",
+    "author_type": null,
+    "is_owner": 0,
+    "agent_risk": 0,
+    "is_by_homeowner": null,
+    "is_calltracking_enabled": 1,
+    "phone": "+79390259007",
+    "phone_is_calltracking": 1,
+    "description_short": "Продается 1-комн. квартира площадью 34,4 кв.м на 24 этаже 24 этажного дома в ЖК \"Союзный\" от федерального девелопера ГК ",
+    "raw": {
+      "isByHomeowner": null,
+      "isCalltrackingEnabled": true,
+      "user": {
+        "isAgent": true,
+        "userType": "developer",
+        "agencyName": "Вектор",
+        "cianUserId": "128146867"
+      }
+    }
+  },
+  {
+    "id": "332371686",
+    "url": "https://www.cian.ru/sale/flat/332371686/",
+    "city": "Одинцово",
+    "price": 10900000,
+    "rooms": null,
+    "author_type": null,
+    "is_owner": 0,
+    "agent_risk": 0,
+    "is_by_homeowner": 0,
+    "is_calltracking_enabled": 1,
+    "phone": "+79862742872",
+    "phone_is_calltracking": 1,
+    "description_short": "Просторная студия в ЖК Одинбург с новым ремонтом-никто не жил.\n\nКвартира полностью подготовлена к заселению: выполнен но",
+    "raw": {
+      "isByHomeowner": false,
+      "isCalltrackingEnabled": true,
+      "user": {
+        "isAgent": true,
+        "userType": "realtor_based",
+        "agencyName": "Иванна Александрова",
+        "cianUserId": "53972771"
+      }
+    }
+  },
+  {
+    "id": "336083750",
+    "url": "https://www.cian.ru/sale/flat/336083750/",
+    "city": "Одинцово",
+    "price": 10900000,
+    "rooms": "1",
+    "author_type": null,
+    "is_owner": 0,
+    "agent_risk": 0,
+    "is_by_homeowner": 0,
+    "is_calltracking_enabled": 1,
+    "phone": "+79857901916",
+    "phone_is_calltracking": 1,
+    "description_short": "Вашему вниманию предлагается отличная   1- комнатная квартира  в КИРПИЧНОМ доме, в тихом, зеленом районе города Одинцово",
+    "raw": {
+      "isByHomeowner": false,
+      "isCalltrackingEnabled": true,
+      "user": {
+        "isAgent": false,
+        "userType": "realtor_not_commerce",
+        "agencyName": null,
+        "cianUserId": "64953085"
+      }
+    }
+  },
+  {
+    "id": "334112121",
+    "url": "https://www.cian.ru/sale/flat/334112121/",
+    "city": "Одинцово",
+    "price": 11000000,
+    "rooms": "1",
+    "author_type": null,
+    "is_owner": 0,
+    "agent_risk": 0,
+    "is_by_homeowner": 0,
+    "is_calltracking_enabled": 1,
+    "phone": "+79012597873",
+    "phone_is_calltracking": 1,
+    "description_short": "Продается уютная однокомнатная квартира в современном доме, расположенном в Одинцово, Московская область. Общая площадь ",
+    "raw": {
+      "isByHomeowner": false,
+      "isCalltrackingEnabled": true,
+      "user": {
+        "isAgent": true,
+        "userType": "realtor_based",
+        "agencyName": "Татьяна Фролова",
+        "cianUserId": "23937260"
+      }
+    }
+  }
+]

@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "semantics": {
+    "hard_agent": "OR сильных сигналов: достаточно одного. hard отменяет verdict=1.",
+    "is_by_homeowner_false": "только явный false (0); NULL — soft-данные, не вердикт",
+    "calltracking": "hard только при is_calltracking_enabled=1 И phone_is_calltracking=1 (приём звонков через площадку); иначе soft",
+    "null_fields": "NULL не доказывает агента и не доказывает собственника; даёт soft-вес",
+    "verdict_rules": "в verdict_rules пишется имя сработавшего правила"
+  },
+  "verdicts": {
+    "owner": 1,
+    "agent": 2,
+    "unknown": -1
+  },
+  "hard_agent": {
+    "user_is_agent": true,
+    "user_types": [
+      "realtor",
+      "realtor_not_commerce",
+      "realtor_based",
+      "agent",
+      "agency",
+      "developer",
+      "builder"
+    ],
+    "author_types": [
+      "AGENT",
+      "AGENCY",
+      "DEVELOPER",
+      "PRIVATE_AGENT",
+      "REALTOR",
+      "REALTOR_NOT_COMMERCE",
+      "REALTOR_BASED",
+      "BUILDER"
+    ],
+    "is_by_homeowner_false": true,
+    "calltracking_enabled": true,
+    "calltracking_requires_platform_calls": true
+  },
+  "soft_agent": {
+    "is_by_homeowner_unknown_weight": 1,
+    "calltracking_without_platform_calls_weight": 1,
+    "phone_shared_min": 3,
+    "phone_shared_weight": 1,
+    "author_group_min": 5,
+    "author_group_cities_min": 3,
+    "author_group_weight": 1,
+    "description_markers_min": 3,
+    "description_markers_weight": 1,
+    "agent_risk_1_weight": 1,
+    "agent_risk_2_weight": 2,
+    "agent_threshold": 2
+  },
+  "owner_signals": {
+    "is_by_homeowner_true": true,
+    "is_owner_true": true,
+    "author_types": [
+      "OWNER",
+      "СОБСТВЕННИК"
+    ]
+  },
+  "hard_agent_overrides_owner": true,
+  "description_markers": [
+    "агентство",
+    "риэлтор",
+    "риелтор",
+    "комиссия",
+    "организуем показ",
+    "подбор квартир"
+  ]
+}

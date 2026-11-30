@@ -1,17 +1,18 @@
 {
   "project": "realtor-service",
-  "updated_at": "2026-11-30T20:08:52+03:00",
-  "phase": "F0",
+  "updated_at": "2026-11-30T20:19:30+03:00",
+  "phase": "F1",
   "status": "done",
-  "last_commit": "c33c210",
+  "last_commit": "43f43e4",
+  "last_commit_note": "F0; коммит F1 идёт следующим за ним",
   "phases": {
     "F0": {
       "status": "done",
       "notes": "master plan, checkpoint, /healthz, WAL, backups ignore, roles"
     },
     "F1": {
-      "status": "pending",
-      "notes": "owner_classifier guillotine + incident test + /api/search verdict=1"
+      "status": "done",
+      "notes": "owner_classifier: hard/soft rules of owner_rules.json; verdict -1/1/2 on all 22104 lots; incident 10/10 -> 2; /api/search only verdict=1; regression test 8 tests; full suite 161 OK"
     },
     "F3": {
       "status": "not_started",
@@ -36,10 +37,44 @@
       "notes": "приёмка"
     }
   },
-  "counters": {},
+  "counters": {
+    "classified_at": "2026-11-30T20:15:47+03:00",
+    "db": "listings.db",
+    "rows": 22104,
+    "verdict_all": {
+      "1_owner": 3535,
+      "2_agent": 16192,
+      "-1_unknown": 2377
+    },
+    "verdict_odintsovo": {
+      "total": 347,
+      "1_owner": 58,
+      "2_agent": 205,
+      "-1_unknown": 84,
+      "priced_owner": 51
+    },
+    "incident_odintsovo_10": {
+      "lots": 10,
+      "agent_risk_before": 0,
+      "verdict_after": 2,
+      "all_agents": true
+    },
+    "tests": {
+      "total": 162,
+      "status": "OK"
+    }
+  },
+  "backup": {
+    "path": "backups/db_20261130.db",
+    "bytes": 30076928,
+    "restore_check": "OK",
+    "created_at": "2026-11-30T20:09:35+03:00"
+  },
   "notes": [
     "pipeline+search закрыт до F-фаз коммитом c33c210",
+    "F0 закрыт коммитом 43f43e4",
     "F4-содержимое сделано ранее: требует привязки к фазам",
+    "причина инцидента Одинцово: owner_check v1.1 не читал user.isAgent/userType, agent_risk=0 у 10 агентских лотов",
     "most/ — другой проект, не трогать и не коммитить"
   ]
 }

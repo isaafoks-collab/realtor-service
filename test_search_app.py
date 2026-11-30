@@ -250,6 +250,11 @@ class TestSearch(unittest.TestCase):
             "photo_url, published_at, description_short, condition_notes, "
             "newbuilding_status, deal_flags) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        conn.execute("UPDATE listings SET verdict=1")
+        conn.execute(
+            "INSERT INTO listings (url, city, price, rooms, verdict) "
+            "VALUES (?,?,?,?,?)",
+            ("https://example/agent/", "Одинцово", 1000000, "2", 2))
         conn.execute(
             "INSERT INTO price_history (listing_id, price, captured_at) "
             "VALUES (?,?,?)", ("https://example/1/", 5500000,
@@ -277,6 +282,13 @@ class TestSearch(unittest.TestCase):
     def test_sort_desc(self):
         result = webapp.search(self.db, city="Одинцово", sort="price_desc", limit=10)
         self.assertEqual([i["price"] for i in result["items"]], [5000000, 3000000])
+
+    def test_agent_lots_excluded_from_search(self):
+        # В фикстуре есть агентский лот за 1 000 000 — он не должен попасть.
+        result = webapp.search(self.db, city="Одинцово", limit=10)
+        self.assertEqual(result["total"], 2)
+        prices = [item["price"] for item in result["items"]]
+        self.assertNotIn(1000000, prices)
 
     def test_rooms_filter(self):
         result = webapp.search(self.db, city="Одинцово", rooms="2", limit=10)
@@ -341,9 +353,10 @@ class TestHttp(unittest.TestCase):
         cls.db = os.path.join(cls.tmp, "listings.db")
         conn = make_db(cls.db)
         conn.execute(
-            "INSERT INTO listings (url, city, price, rooms, total_area, source) "
-            "VALUES (?,?,?,?,?,?)",
-            ("https://example/1/", "Одинцово", 5000000, "2", 60.0, "cian"))
+            "INSERT INTO listings (url, city, price, rooms, total_area, "
+            "source, verdict) "
+            "VALUES (?,?,?,?,?,?,?)",
+            ("https://example/1/", "Одинцово", 5000000, "2", 60.0, "cian", 1))
         conn.commit()
         conn.close()
         webapp.Handler.db_path = cls.db

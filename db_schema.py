@@ -54,6 +54,77 @@ LISTINGS_VERDICT = (
     "verdict_rules TEXT",
 )
 
+# Мультиисточники и дедуп (F2): кадастровый номер и нормализованный адрес —
+# ключи слияния; phone_source показывает, откуда взят телефон
+# (social > direct > calltracking).
+LISTINGS_MULTISOURCE = (
+    "cadastral_number TEXT",
+    "address_norm TEXT",
+    "phone_source TEXT",
+)
+
+RAW_LISTINGS_SQL = (
+    "CREATE TABLE IF NOT EXISTS raw_listings ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " source TEXT NOT NULL,"
+    " source_id TEXT NOT NULL,"
+    " city TEXT,"
+    " address TEXT,"
+    " price REAL,"
+    " rooms TEXT,"
+    " area REAL,"
+    " phone TEXT,"
+    " is_owner_hint INTEGER,"
+    " description TEXT,"
+    " url TEXT,"
+    " photos TEXT,"
+    " published_at TEXT,"
+    " raw_json TEXT,"
+    " cadastral_number TEXT,"
+    " address_norm TEXT,"
+    " phone_norm TEXT,"
+    " author_type TEXT,"
+    " agent_risk INTEGER,"
+    " is_by_homeowner INTEGER,"
+    " is_calltracking_enabled INTEGER,"
+    " phone_is_calltracking INTEGER,"
+    " fetched_at TEXT NOT NULL,"
+    " UNIQUE(source, source_id)"
+    ")"
+)
+
+LISTING_SOURCES_SQL = (
+    "CREATE TABLE IF NOT EXISTS listing_sources ("
+    " listing_id TEXT NOT NULL,"
+    " source TEXT NOT NULL,"
+    " source_id TEXT NOT NULL,"
+    " first_seen TEXT NOT NULL,"
+    " last_seen TEXT NOT NULL,"
+    " UNIQUE(source, source_id)"
+    ")"
+)
+
+RAW_LISTINGS_EXTRA = (
+    "author_type TEXT",
+    "agent_risk INTEGER",
+    "is_by_homeowner INTEGER",
+    "is_calltracking_enabled INTEGER",
+    "phone_is_calltracking INTEGER",
+)
+
+SOURCE_HEALTH_SQL = (
+    "CREATE TABLE IF NOT EXISTS source_health ("
+    " source TEXT PRIMARY KEY,"
+    " status TEXT,"
+    " last_error TEXT,"
+    " success_count INTEGER DEFAULT 0,"
+    " failure_count INTEGER DEFAULT 0,"
+    " last_success_at TEXT,"
+    " last_attempt_at TEXT,"
+    " notes TEXT"
+    ")"
+)
+
 PRICE_HISTORY_SQL = (
     "CREATE TABLE IF NOT EXISTS price_history ("
     " id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -110,7 +181,10 @@ _TABLE_SQL = (
     " newbuilding_status TEXT,"
     " deal_flags TEXT,"
     " verdict INTEGER,"
-    " verdict_rules TEXT"
+    " verdict_rules TEXT,"
+    " cadastral_number TEXT,"
+    " address_norm TEXT,"
+    " phone_source TEXT"
     ")"
 )
 
@@ -138,6 +212,35 @@ def ensure(conn):
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_listings_verdict "
         "ON listings(verdict)")
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
+    for decl in LISTINGS_MULTISOURCE:
+        if decl.split()[0] not in cols:
+            conn.execute("ALTER TABLE listings ADD COLUMN %s" % decl)
+    conn.execute(RAW_LISTINGS_SQL)
+    raw_cols = [r[1] for r in conn.execute("PRAGMA table_info(raw_listings)")]
+    for decl in RAW_LISTINGS_EXTRA:
+        if decl.split()[0] not in raw_cols:
+            conn.execute("ALTER TABLE raw_listings ADD COLUMN %s" % decl)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_raw_listings_source "
+        "ON raw_listings(source)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_raw_listings_cadastral "
+        "ON raw_listings(cadastral_number)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_raw_listings_address "
+        "ON raw_listings(address_norm)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_raw_listings_phone "
+        "ON raw_listings(phone_norm)")
+    conn.execute(LISTING_SOURCES_SQL)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_listing_sources_listing "
+        "ON listing_sources(listing_id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_listing_sources_source "
+        "ON listing_sources(source)")
+    conn.execute(SOURCE_HEALTH_SQL)
     conn.execute(PRICE_HISTORY_SQL)
     conn.execute(PRICE_HISTORY_INDEX_SQL)
     conn.execute(

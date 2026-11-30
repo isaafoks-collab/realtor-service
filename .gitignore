@@ -1,4 +1,5 @@
-﻿data/
+﻿data/*
+!data/social_channels.yml
 listings_backup.db
 __pycache__/
 *.pyc

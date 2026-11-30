@@ -1,0 +1,48 @@
+# Источники соцсетей F2. Только публичные веб-превью, без API-ключей.
+# Telegram: https://t.me/s/<channel>. VK: wall.get, нужен VK_TOKEN.
+# Аудит 01.12.2026 через RSS-прокси tg.i-c-a.su/rss/<channel>: снято
+# 1–10 последних постов на канал, продажи считались строго (цена +
+# комнаты/площадь/кадастр, без арендных маркеров).
+# Новостные каналы-заглушки выключены (enabled: false); вернёмся к подбору
+# после первых живых прогонов. t.me локально недоступен — см. TASK.md, п.4.
+telegram:
+  - channel: odiapartsale
+    city: Одинцово
+    role: sale
+    enabled: true
+    # профиль: недвижимость (продажа); 2 поста, 1 валидная продажа
+  - channel: odiarenda
+    city: Одинцово
+    role: rent
+    enabled: true
+    # профиль: недвижимость (аренда); 8 постов, 0 продаж (7 аренд отсеяны)
+  - channel: odintsovo_info
+    city: Одинцово
+    role: news
+    enabled: false
+    # профиль: новости; 1 пост, 0 продаж — заглушка
+  - channel: odintsovo1
+    city: Одинцово
+    role: district
+    enabled: false
+    # профиль: новости района (ЖК Одинцово-1); 4 поста, 0 продаж — заглушка
+  - channel: serdce_odin_info
+    city: Одинцово
+    role: district
+    enabled: false
+    # профиль: новости/ЖКХ ЖК «Сердце Одинцово»; 10 постов, 0 продаж — заглушка
+  - channel: odintsovo_live
+    city: Одинцово
+    role: news
+    enabled: false
+    # профиль: городские новости; 9 постов, 0 продаж — заглушка
+  - channel: odi_city
+    city: Одинцово
+    role: news
+    enabled: false
+    # профиль: городские новости; 2 поста, 0 продаж — заглушка
+
+vk:
+  # Публичный токен: переменная окружения VK_TOKEN.
+  # Без токена источник отдаёт blocked:needs_token (TASK.md).
+  groups: []

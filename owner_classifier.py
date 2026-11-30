@@ -221,6 +221,29 @@ def classify(row, rec, rules, phone_counts, author_stats):
         soft.append("description_markers")
         soft_score += rules["soft_agent"].get("description_markers_weight", 1)
 
+    # Соцпост: маркеры из текста. Это подсказки, а не доказательство:
+    # hard-признаки площадки всё равно сильнее, а «без комиссии» не
+    # должно срабатывать как агентское «комиссия».
+    social_rules = rules.get("social") or {}
+    if raw.get("_social") or raw.get("_social_source"):
+        social_text = str(raw.get("text") or raw.get("description")
+                          or description or "").lower()
+        owner_hits = [marker for marker in social_rules.get("owner_markers", [])
+                      if marker.lower() in social_text]
+        if owner_hits:
+            owner.append("social_owner_markers")
+        cleaned = social_text
+        for phrase in ("без комиссии", "без агентов", "без риэлтора",
+                       "без риелтора", "без посредников",
+                       "комиссия не взимается", "агентов прошу",
+                       "риэлторов прошу", "риелторов прошу"):
+            cleaned = cleaned.replace(phrase, " ")
+        agent_hits = [marker for marker in social_rules.get("agent_markers", [])
+                      if marker.lower() in cleaned]
+        if agent_hits:
+            soft.append("social_agent_markers")
+            soft_score += social_rules.get("agent_weight", 2)
+
     agent_risk = row.get("agent_risk")
     if agent_risk == 2:
         soft.append("agent_risk_2")

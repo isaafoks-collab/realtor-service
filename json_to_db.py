@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 from contacts import contacts_of
 from geo import normalize
+import owner_classifier
 
 
 def utc_now_iso():
@@ -202,6 +203,15 @@ for lid, rec in listings.items():
         own_cnt += 1
 
 conn.commit()
+
+# F2: после записи закрыть verdict у новых строк (только NULL, идемпотентно).
+verdict_stats = owner_classifier.run(
+    conn, listings, apply=True, only_null=True)
+print("verdict backfill: проверено=%d, обновлено=%d (1=%d, 2=%d, -1=%d)" % (
+    verdict_stats["total"], verdict_stats["updated"],
+    verdict_stats["verdicts"][1], verdict_stats["verdicts"][2],
+    verdict_stats["verdicts"][-1]))
+
 total = conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0]
 own_total = conn.execute("SELECT COUNT(*) FROM listings WHERE is_owner=1").fetchone()[0]
 fl_total = conn.execute("SELECT COUNT(*) FROM listings WHERE floor IS NOT NULL").fetchone()[0]

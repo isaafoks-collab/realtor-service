@@ -4,12 +4,44 @@
 Правило: регэкспы — только подсказки. Всё, что не подтверждено, остаётся
 None, а сомнительные срабатывания попадают в diagnostics для отчёта F2.
 """
+import json
+import os
 import re
 
 from contacts import norm_phone
 
 MIN_PRICE = 1_500_000
 MAX_PRICE = 500_000_000
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RULES_PATH = os.path.join(ROOT, "owner_rules.json")
+DEFAULT_STOP_PHRASES = ("правила группы", "о боте", "о канале")
+
+
+def _load_stop_phrases():
+    """Стоп-фразы из owner_rules.json: social.stop_phrases."""
+    try:
+        with open(RULES_PATH, encoding="utf-8") as handle:
+            rules = json.load(handle)
+    except (OSError, ValueError):
+        return DEFAULT_STOP_PHRASES
+    values = (rules.get("social") or {}).get("stop_phrases")
+    if isinstance(values, list) and values:
+        return tuple(str(item).strip().lower()
+                     for item in values if str(item).strip())
+    return DEFAULT_STOP_PHRASES
+
+
+STOP_PHRASES = _load_stop_phrases()
+
+
+def stop_phrase(text, phrases=None):
+    """Первые 100 символов: если есть стоп-фраза — вернуть её."""
+    head = (text or "")[:100].lower()
+    for phrase in (phrases or STOP_PHRASES):
+        if phrase.lower() in head:
+            return phrase
+    return None
 
 OWNER_MARKERS = (
     "собственник", "собственница", "собственники", "от хозяина", "хозяин",

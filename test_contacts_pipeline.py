@@ -245,6 +245,13 @@ class TestJsonToDbPipeline(unittest.TestCase):
     def test_converter_succeeds(self):
         self.assertEqual(self.out.returncode, 0, self.out.stderr)
 
+    def test_new_rows_have_verdict(self):
+        rows = self.con.execute(
+            "SELECT url, verdict FROM listings").fetchall()
+        self.assertTrue(rows)
+        for url, verdict in rows:
+            self.assertIn(verdict, (1, 2, -1), url)
+
     def test_columns_added_to_old_db(self):
         cols = [r[1] for r in self.con.execute("PRAGMA table_info(listings)")]
         for name in ("phone", "phone_is_calltracking", "address", "photo_url"):

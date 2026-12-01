@@ -132,6 +132,23 @@ class F2DbCase(unittest.TestCase):
         self.assertEqual(row[0], 2)
         self.assertIn("agent", row[1])
 
+    def test_only_null_backfill_leaves_no_nulls(self):
+        for number in range(3):
+            self.conn.execute(
+                "INSERT INTO listings (url, city, verdict) VALUES (?,?,NULL)",
+                ("https://example/null/%d/" % number, "Одинцово"))
+        self.conn.commit()
+        stats = owner_classifier.run(
+            self.conn, {}, apply=True, only_null=True)
+        self.assertEqual(stats["total"], 3)
+        verdicts = [row[0] for row in self.conn.execute(
+            "SELECT verdict FROM listings")]
+        self.assertEqual(len(verdicts), 3)
+        self.assertTrue(all(verdict in (1, 2, -1) for verdict in verdicts))
+        again = owner_classifier.run(
+            self.conn, {}, apply=True, only_null=True)
+        self.assertEqual(again["total"], 0)
+
     def test_address_cascade_and_structural_gate(self):
         first = make_raw("cian", "111", cadastral_number=None)
         second = make_raw(
@@ -218,6 +235,30 @@ class F2SocialRegexCase(unittest.TestCase):
             "Без комиссии, агентов прошу не беспокоить.")
         self.assertEqual(fields["cadastral_number"], "50:20:0010334:123")
         self.assertEqual(fields["agent_markers"], [])
+
+    def test_group_rules_post_is_not_candidate(self):
+        raw, diagnostics = telegram.parse_post_text(
+            "Правила группы\n"
+            "Предлагаем ознакомиться с правилами публикации.",
+            "odiapartsale", "1", city="Одинцово")
+        self.assertIsNone(raw)
+        self.assertTrue(any(item["reason"] == "stop_phrase"
+                            for item in diagnostics))
+
+    def test_stop_phrase_beats_price(self):
+        raw, _ = telegram.parse_post_text(
+            "Правила группы. Продаю 2-комн, 54 кв.м., "
+            "ул. Молодежная 12, 9 500 000 руб.",
+            "odiapartsale", "2", city="Одинцово")
+        self.assertIsNone(raw)
+
+    def test_post_without_price_is_not_candidate(self):
+        raw, diagnostics = telegram.parse_post_text(
+            "2-комн, 54 кв.м., ул. Молодежная 12, собственник.",
+            "odiapartsale", "3", city="Одинцово")
+        self.assertIsNone(raw)
+        self.assertTrue(any(item["reason"] == "no_price"
+                            for item in diagnostics))
 
     def test_real_posts(self):
         raws, diagnostics = telegram.load_fixture(FIXTURE, city="Одинцово")
@@ -357,6 +398,15 @@ class F2AdaptersCase(unittest.TestCase):
         self.assertEqual(raw.price, 9_500_000)
         with self.assertRaises(SourceBlocked):
             vk.fetch("Одинцово", groups=[], token="test-token")
+
+    def test_vk_rules_post_is_not_candidate(self):
+        item = {
+            "id": 8,
+            "text": "Правила группы. Предлагаем ознакомиться.",
+            "date": 1790000000,
+            "attachments": [],
+        }
+        self.assertIsNone(vk.to_raw(item, "-123", "Одинцово"))
 
 
 if __name__ == "__main__":

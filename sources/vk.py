@@ -61,13 +61,16 @@ def _photos(item):
 
 def to_raw(item, group_id, city, owner_markers=None, agent_markers=None):
     text = item.get("text") or ""
+    if social.stop_phrase(text):
+        return None
     fields = social.extract_fields(
         text, city=city, owner_markers_list=owner_markers,
         agent_markers_list=agent_markers)
+    # Кандидат — только пост с ценой: без неё это не продажа.
+    if not fields["price"]:
+        return None
     if not any(fields[key] for key in (
             "price", "rooms", "area", "address", "cadastral_number")):
-        return None
-    if fields["rent_markers"] and not fields["price"]:
         return None
     post_id = str(item.get("id"))
     url = "https://vk.com/wall%s_%s" % (group_id, post_id)

@@ -70,6 +70,13 @@ def parse_post_text(text, channel, post_id, city=None, published_at=None,
                     photos=None, owner_markers=None, agent_markers=None,
                     url=None):
     """Текст поста -> (RawListing|None, diagnostics)."""
+    stopped = social.stop_phrase(text)
+    if stopped:
+        return None, [{
+            "reason": "stop_phrase",
+            "value": stopped,
+            "snippet": social._snippet(text),
+        }]
     fields = social.extract_fields(
         text, city=city, owner_markers_list=owner_markers,
         agent_markers_list=agent_markers)
@@ -82,14 +89,23 @@ def parse_post_text(text, channel, post_id, city=None, published_at=None,
             "value": ", ".join(fields["owner_markers"]),
             "snippet": social._snippet(fields["text"]),
         })
-    if not has_realty:
+    # Кандидат — только пост с найденной ценой. Без цены это новость,
+    # правила группы или иной «пост-не-продажа», а не объект.
+    if not fields["price"]:
+        if fields["rent_markers"]:
+            diagnostics.append({
+                "reason": "rent_skipped",
+                "value": ",".join(fields["rent_markers"]),
+                "snippet": social._snippet(fields["text"]),
+            })
+        elif has_realty:
+            diagnostics.append({
+                "reason": "no_price",
+                "value": "",
+                "snippet": social._snippet(fields["text"]),
+            })
         return None, diagnostics
-    if fields["rent_markers"] and not fields["price"]:
-        diagnostics.append({
-            "reason": "rent_skipped",
-            "value": ",".join(fields["rent_markers"]),
-            "snippet": social._snippet(fields["text"]),
-        })
+    if not has_realty:
         return None, diagnostics
 
     post_id = str(post_id)

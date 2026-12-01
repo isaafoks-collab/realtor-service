@@ -24,6 +24,7 @@ NULL-поля — soft-данные: они могут добавить вес, 
     python owner_classifier.py --apply                 # запись
     python owner_classifier.py --city Одинцово         # только город
     python owner_classifier.py --limit 100 --apply     # пробный прогон
+    python owner_classifier.py --only-null --apply     # только verdict IS NULL
 """
 import argparse
 import json
@@ -288,7 +289,8 @@ def classify(row, rec, rules, phone_counts, author_stats):
 
 # --- Прогон -----------------------------------------------------------------
 
-def run(conn, listings, apply=False, limit=0, city=None, rules=None):
+def run(conn, listings, apply=False, limit=0, city=None, rules=None,
+        only_null=False):
     rules = rules or load_rules()
     by_url = {}
     for lid, rec in (listings or {}).items():
@@ -302,9 +304,14 @@ def run(conn, listings, apply=False, limit=0, city=None, rules=None):
            "verdict, verdict_rules "
            "FROM listings")
     params = []
+    where = []
     if city:
-        sql += " WHERE city = ?"
+        where.append("city = ?")
         params.append(city)
+    if only_null:
+        where.append("verdict IS NULL")
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY url"
 
     conn.row_factory = sqlite3.Row
@@ -375,6 +382,8 @@ def main(argv=None):
                     help="записать verdict/verdict_rules (без флага — dry-run)")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--city", default=None)
+    ap.add_argument("--only-null", action="store_true",
+                    help="только строки с verdict IS NULL (бэкфилл после сбора)")
     args = ap.parse_args(argv)
 
     if not os.path.exists(args.db):
@@ -393,7 +402,7 @@ def main(argv=None):
     try:
         db_schema.ensure(conn)
         stats = run(conn, listings, apply=args.apply, limit=args.limit,
-                    city=args.city, rules=rules)
+                    city=args.city, rules=rules, only_null=args.only_null)
     finally:
         conn.close()
     print_stats(stats, args.apply, args.city)

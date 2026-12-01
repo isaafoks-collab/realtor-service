@@ -2,6 +2,7 @@
 """Парсер ЦИАН v14: API-мегаполисы + HTML-сбор по каждому городу отдельно."""
 import json, os, random, re, time, sys
 from collections import OrderedDict
+from datetime import datetime, timezone
 from httpclient import fetch_with_backoff, pause, session
 from cities import cities_to_collect
 
@@ -182,6 +183,9 @@ def collect_city_html(sess, city, listings, owners, seen, log=print, fetch=None)
             payload = merged
         prev["city"] = city
         prev["raw"] = payload
+        # Момент сбора (как у Яндекса): без него у ЦИАН last_seen был всегда
+        # NULL и сортировка подборки по свежести его теряла (TASK.md п. 1).
+        prev["last_seen"] = datetime.now(timezone.utc).isoformat()
         listings[lid] = prev
         if lid in owner_ids:
             owners[lid] = city
@@ -211,6 +215,7 @@ def main():
                     if lid not in seen:
                         seen.add(lid)
                         listings[lid] = {"city": name, "raw": it}
+                    listings[lid]["last_seen"] = datetime.now(timezone.utc).isoformat()
                     if owners_only:
                         owners[lid] = name
                 print("[OK] %s: найдено=%d, накоплено собственников=%d" % (label, len(offers), len(owners)))

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -199,6 +200,10 @@ class TestOffersFromHtml(unittest.TestCase):
         self.assertEqual(contacts.contacts_of({"raw": raw})[0], "+79878010367")
         self.assertEqual(listings["111"]["city"], "Одинцово")
         self.assertIn("geo", listings["222"]["raw"])
+        # TASK.md п. 1: момент сбора ставится в обоих проходах (полный и ID-only).
+        seen_at = datetime.fromisoformat(listings["111"]["last_seen"])
+        self.assertIsNotNone(seen_at.tzinfo)
+        self.assertLess(abs((datetime.now(timezone.utc) - seen_at).total_seconds()), 60)
 
 
 class TestJsonToDbPipeline(unittest.TestCase):
@@ -208,16 +213,19 @@ class TestJsonToDbPipeline(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="contacts_")
         os.makedirs(os.path.join(cls.tmp, "data"))
+        cian_111 = make_cian_rec(
+            111, isCalltrackingEnabled=True,
+            phones=[{"countryCode": "7", "number": "9878010367"}],
+            photos=[{"isDefault": True, "fullUrl": "https://img/1.jpg"}],
+            geo={"userInput": "Саратов, улица Ленина, 1"},
+            bargainTerms={"price": 4500000},
+            totalArea=38.5, roomsCount=2, floorNumber=3, floorsCount=9,
+            description="Продается квартира, нужна косметика.",
+            isByHomeowner=True)
+        # Момент сбора парсер ставит на уровне записи, не внутри оффера.
+        cian_111["last_seen"] = "2026-12-01T10:00:00+00:00"
         payload = {"listings": {
-            "111": make_cian_rec(111, isCalltrackingEnabled=True,
-                                 phones=[{"countryCode": "7",
-                                          "number": "9878010367"}],
-                                 photos=[{"isDefault": True,
-                                          "fullUrl": "https://img/1.jpg"}],
-                                 geo={"userInput": "Саратов, улица Ленина, 1"},
-                                 bargainTerms={"price": 4500000},
-                                 totalArea=38.5, roomsCount=2, floorNumber=3,
-                                 floorsTotal=9),
+            "111": cian_111,
             "222": make_cian_rec(222, geo={"userInput": "Саратов, улица Мира, 2"},
                                  bargainTerms={"price": 3000000}),
             "y_7209998588639391466": parser_yandex.extract(YANDEX_OFFER,
@@ -279,6 +287,34 @@ class TestJsonToDbPipeline(unittest.TestCase):
         self.assertEqual(address, "Саратов, улица Мира, 2")
         self.assertIsNone(photo)
 
+    def _enriched(self, url):
+        return self.con.execute(
+            "SELECT total_area, floor_number, floors_count, is_by_homeowner, "
+            "is_calltracking_enabled, description_short, condition_notes "
+            "FROM listings WHERE url=?", (url,)).fetchone()
+
+    def test_enrich_is_filled_by_converter(self):
+        """Фаза 4: обогащение идёт самим прогоном json_to_db, без ручного
+        backfill_enrich. До фазы новые лоты стояли без площадей и описания."""
+        cian = self._enriched("https://www.cian.ru/sale/flat/111/")
+        self.assertEqual(cian[0], 38.5)
+        self.assertEqual((cian[1], cian[2]), (3, 9))
+        self.assertEqual(cian[3], 1)                 # isByHomeowner=True
+        self.assertEqual(cian[4], 1)                 # isCalltrackingEnabled
+        self.assertEqual(cian[5], "Продается квартира, нужна косметика.")
+        self.assertIn("косметика", cian[6])
+        # Яндекс: флаг собственника берётся из категории автора (OWNER).
+        yandex = self._enriched("https://realty.yandex.ru/offer/7209998588639391466/")
+        self.assertEqual(yandex[3], 1)
+        self.assertEqual(yandex[0], 42.5)
+
+    def test_last_seen_is_kept_when_json_dries_up(self):
+        """TASK.md п. 1: пустой last_seen не затирает известное время."""
+        self.assertEqual(self.con.execute(
+            "SELECT last_seen FROM listings WHERE url=?",
+            ("https://www.cian.ru/sale/flat/111/",)).fetchone()[0],
+            "2026-12-01T10:00:00+00:00")
+
     def test_yandex_row_filled(self):
         phone, ct, address, photo, price, _ = self._row(
             "https://realty.yandex.ru/offer/7209998588639391466/")
@@ -315,6 +351,14 @@ class TestJsonToDbPipeline(unittest.TestCase):
         self.assertEqual(ct, 1)
         self.assertEqual(address, "Саратов, улица Ленина, 1")
         self.assertEqual(photo, "https://img/1.jpg")
+        # TASK.md п. 1: в «высохшей» записи last_seen нет — известное время живёт.
+        self.assertEqual(self.con.execute(
+            "SELECT last_seen FROM listings WHERE url=?",
+            ("https://www.cian.ru/sale/flat/111/",)).fetchone()[0],
+            "2026-12-01T10:00:00+00:00")
+        # Обогащение тоже не обнуляется пустым raw.
+        self.assertEqual(self._enriched(
+            "https://www.cian.ru/sale/flat/111/")[0], 38.5)
 
 
 class TestBackfill(unittest.TestCase):

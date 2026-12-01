@@ -10,12 +10,36 @@ import sqlite3
 from datetime import datetime, timezone
 
 from contacts import contacts_of
+from enrich import ENRICH_COLUMNS, enrich
 from geo import normalize
 import owner_classifier
 
 
 def utc_now_iso():
     return datetime.now(timezone.utc).isoformat()
+
+
+BASE_COLUMNS = ("url", "city", "region", "title", "price", "rooms", "area",
+                "author_type", "is_owner", "first_seen", "last_seen",
+                "price_dropped", "agent_risk", "floor", "floors_total",
+                "source", "published_at", "detected_at", "sent_at",
+                "phone", "phone_is_calltracking", "address", "photo_url")
+
+# Поля, где пустое новое значение не затирает известное: обогащение и
+# last_seen (ЦИАН ставит его только с 01.12.2026 — TASK.md п. 1).
+KEEP_KNOWN = ("last_seen",) + ENRICH_COLUMNS
+
+_UPSERT_COLUMNS = list(BASE_COLUMNS) + list(ENRICH_COLUMNS)
+UPSERT_SQL = (
+    "INSERT INTO listings (%s) VALUES (%s) "
+    "ON CONFLICT(url) DO UPDATE SET %s" % (
+        ", ".join(_UPSERT_COLUMNS),
+        ", ".join("?" * len(_UPSERT_COLUMNS)),
+        ", ".join(
+            ["%s=excluded.%s" % (name, name) for name in BASE_COLUMNS
+             if name not in ("url", "last_seen")]
+            + ["%s=COALESCE(excluded.%s, %s)" % (name, name, name)
+               for name in KEEP_KNOWN])))
 
 
 def hours_since(iso_text):
@@ -152,33 +176,20 @@ for lid, rec in listings.items():
         ct = None
 
     # UPSERT, а не INSERT OR REPLACE: REPLACE удаляет строку и обнуляет
-    # колонки, которых нет в списке (обогащение поиска). DO UPDATE трогает
-    # только перечисленные поля и сохраняет остальное.
+    # колонки, которых нет в списке. DO UPDATE трогает только перечисленные
+    # поля и сохраняет остальное. Обогащение поиска (площади, этаж, флаги
+    # собственника, описание) идёт тем же прогоном — раньше его заполнял
+    # только ручной scripts/backfill_enrich.py, и новые лоты стояли пустые.
+    rich = enrich(lid, rec)
     conn.execute(
-        "INSERT INTO listings "
-        "(url, city, region, title, price, rooms, area, author_type, is_owner, "
-        " first_seen, last_seen, price_dropped, agent_risk, floor, floors_total, source, "
-        " published_at, detected_at, sent_at, "
-        " phone, phone_is_calltracking, address, photo_url) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT(url) DO UPDATE SET "
-        " city=excluded.city, region=excluded.region, title=excluded.title, "
-        " price=excluded.price, rooms=excluded.rooms, area=excluded.area, "
-        " author_type=excluded.author_type, is_owner=excluded.is_owner, "
-        " first_seen=excluded.first_seen, last_seen=excluded.last_seen, "
-        " price_dropped=excluded.price_dropped, agent_risk=excluded.agent_risk, "
-        " floor=excluded.floor, floors_total=excluded.floors_total, "
-        " source=excluded.source, published_at=excluded.published_at, "
-        " detected_at=excluded.detected_at, sent_at=excluded.sent_at, "
-        " phone=excluded.phone, "
-        " phone_is_calltracking=excluded.phone_is_calltracking, "
-        " address=excluded.address, photo_url=excluded.photo_url",
+        UPSERT_SQL,
         (url, city, region,
          (rec.get("address") or (rec.get("description") or "")[:80] or "")[:120],
          price, rooms, area, author_type, is_owner,
          first_seen, rec.get("last_seen"), dropped, risk, floor, ftot, source,
          published_at, detected_at, sent_at,
-         phone, ct, address, photo))
+         phone, ct, address, photo)
+        + tuple(rich[name] for name in ENRICH_COLUMNS))
 
     # Динамика цены: точка, если цена изменилась или прошло больше 24 часов.
     if price is not None:

@@ -1,10 +1,10 @@
 {
   "project": "realtor-service",
-  "updated_at": "2026-12-02T00:05:00+03:00",
-  "phase": "F3",
+  "updated_at": "2026-12-02T00:25:00+03:00",
+  "phase": "F4",
   "status": "done",
-  "last_commit": "F3: consumers on verdict (см. git log)",
-  "last_commit_note": "0076aa1 — F2 закрыта; текущий коммит — F3",
+  "last_commit": "F4: enrich in daily pipeline, cian last_seen (см. git log)",
+  "last_commit_note": "9508793 — F3; текущий коммит — F4",
   "phases": {
     "F0": {
       "status": "done",
@@ -23,8 +23,8 @@
       "notes": "closed 01.12.2026. Потребительский слой (бот, дайджест, notify_queue, витрина, поиск) переведён на единое условие owner_classifier.OWNER_SQL = verdict=1. До правки в подборке бота/витрине было 1479 агентов (is_owner=1), в дайджесте за сутки 55. Витрина: собственники = verdict=1, агенты = verdict=2, база без verdict -> пусто (fail closed); починены make_card (KeyError comment) и фото (photo_url). Кросс-ревью сделано тем же агентом"
     },
     "F4": {
-      "status": "pre-done",
-      "notes": "pre-done, требует привязки к фазам: contacts, enrich, price_history, webapp/search"
+      "status": "done",
+      "notes": "closed 02.12.2026. Enrich (ENRICH_COLUMNS, 16 колонок) встроен в UPSERT json_to_db: пустое не затирает известное (COALESCE). До фазы обогащение шло только ручным backfill: из 1432 строк после 30.11 все без площади, 1410 без описания. TASK.md п.1 закрыт: parser_cian ставит last_seen в момент сбора, json_to_db его не обнуляет. Прогон на копии реальной базы: вердикты совпали до лота. MASTER_PLAN, README обновлены"
     },
     "F6": {
       "status": "pending",
@@ -260,11 +260,10 @@
       }
     },
     "tests": {
-      "total": 220,
-      "f2_sources": 21,
+      "total": 222,
+      "verdict_consumers": 12,
       "mark_call": 9,
       "verdict_recompute": 15,
-      "verdict_consumers": 12,
       "status": "OK",
       "command": "python -m unittest discover -p \"test_*.py\" < /dev/null"
     },
@@ -382,6 +381,25 @@
         "agents": 0
       },
       "notify_queue_pending": 680
+    },
+    "f4_enrich": {
+      "at": "2026-12-01T23:41:53+03:00",
+      "rows_after_3011": 1432,
+      "without_area": 1432,
+      "without_description": 1410,
+      "without_is_by_homeowner": 1422,
+      "visible_owners_without_description": 327,
+      "cian_last_seen_null": "6964 из 6978",
+      "dry_run_copy": {
+        "rc": 0,
+        "seconds": 32,
+        "verdicts_identical": true,
+        "description_null": "5723 -> 3837",
+        "area_null": "4904 -> 2881",
+        "is_by_homeowner_null": "6564 -> 4863",
+        "rules_text_refined": 1396
+      },
+      "live_db_touched": false
     }
   },
   "backup": {
@@ -423,6 +441,7 @@
     "причина инцидента Одинцово: owner_check v1.1 не читал user.isAgent/userType, agent_risk=0 у 10 агентских лотов",
     "most/ — другой проект, не трогать и не коммитить",
     "запись в most/resheniya.md не делалась: промпт запрещал трогать most/ — решение ждёт записи мастером",
-    "closed 01.12.2026"
+    "closed 01.12.2026",
+    "closed 02.12.2026"
   ]
 }

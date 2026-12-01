@@ -125,6 +125,15 @@ SOURCE_HEALTH_SQL = (
     ")"
 )
 
+# Инциденты источника (F2): лот-агент дошёл до выдачи собственников, мастер
+# пометил его после звонка (mark_call.py). Счётчики сбора (success/failure)
+# не трогаем: источник собрался нормально, «пал» фильтр.
+SOURCE_HEALTH_EXTRA = (
+    "incident_count INTEGER DEFAULT 0",
+    "last_incident_at TEXT",
+    "last_incident TEXT",
+)
+
 PRICE_HISTORY_SQL = (
     "CREATE TABLE IF NOT EXISTS price_history ("
     " id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -241,6 +250,11 @@ def ensure(conn):
         "CREATE INDEX IF NOT EXISTS idx_listing_sources_source "
         "ON listing_sources(source)")
     conn.execute(SOURCE_HEALTH_SQL)
+    health_cols = [r[1] for r in conn.execute(
+        "PRAGMA table_info(source_health)")]
+    for decl in SOURCE_HEALTH_EXTRA:
+        if decl.split()[0] not in health_cols:
+            conn.execute("ALTER TABLE source_health ADD COLUMN %s" % decl)
     conn.execute(PRICE_HISTORY_SQL)
     conn.execute(PRICE_HISTORY_INDEX_SQL)
     conn.execute(
@@ -285,6 +299,23 @@ def mark_delivered(conn, ids, delivered_at):
             "UPDATE notify_queue SET delivered_at=? WHERE id=?",
             (delivered_at, qid))
     conn.commit()
+
+
+def record_incident(conn, source, text, at):
+    """Инцидент источника в source_health: +1 к счётчику, последний — в
+    last_incident. Строки источника ещё нет (его не собирал F2) — создаём."""
+    exists = conn.execute("SELECT 1 FROM source_health WHERE source=?",
+                          (source,)).fetchone()
+    if exists:
+        conn.execute(
+            "UPDATE source_health SET incident_count=incident_count+1, "
+            "last_incident_at=?, last_incident=? WHERE source=?",
+            (at, text, source))
+    else:
+        conn.execute(
+            "INSERT INTO source_health "
+            "(source, incident_count, last_incident_at, last_incident) "
+            "VALUES (?,1,?,?)", (source, at, text))
 
 
 if __name__ == "__main__":

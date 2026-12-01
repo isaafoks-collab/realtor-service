@@ -11,10 +11,21 @@
   * userType / author_type агентский или застройщика;
   * isByHomeowner = false — только явный false (0), NULL сюда не входит;
   * isCalltrackingEnabled = true И phone_is_calltracking = 1
-    (приём звонков через площадку).
+    (приём звонков через площадку);
+  * автор называет себя агентом/риэлтором в тексте объявления
+    (text_agent.self_identification);
+  * human_marked_agent — лот пометил человек после звонка (mark_call.py).
 
 Если hard-признак сработал, verdict=1 невозможен, даже когда стоит
 isByHomeowner=true — это общее правило отсечения, а не точечный хак.
+
+Три правила пересчёта:
+  * вердикт считается по всем доказательствам лота — строка listings, оффер
+    из listings.json и сырые записи источников (raw_listings) — одной функцией
+    verdict_for; полный прогон и пересчёт при слиянии не расходятся;
+  * hard-признак не забывается: сработавшее правило остаётся в verdict_rules,
+    даже если данные источника потом пропали («только id», обрезанный анонс);
+  * метка человека (human_marked_agent) финальна — автоматика её не трогает.
 
 NULL-поля — soft-данные: они могут добавить вес, но сами вердикт не дают.
 В verdict_rules пишется, какие именно правила сработали.
@@ -32,7 +43,8 @@ import os
 import re
 import sqlite3
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
+from functools import lru_cache
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
@@ -44,6 +56,21 @@ from enrich import raw_of
 DEFAULT_DB = os.path.join(ROOT, "listings.db")
 DEFAULT_JSON = os.path.join(ROOT, "data", "listings.json")
 RULES_PATH = os.path.join(ROOT, "owner_rules.json")
+
+# Приоритет источников при слиянии доказательств: меньше — раньше.
+SOURCE_PRIORITY = {"cian": 0, "yandex": 1, "telegram": 2, "vk": 3}
+SOCIAL_SOURCES = ("telegram", "vk")
+
+# Hard-правила по полям площадки. Порядок = порядок имён в verdict_rules.
+PLATFORM_HARD_RULES = ("user_is_agent", "user_type_agent", "author_type_agent",
+                       "is_by_homeowner_false", "calltracking_platform")
+
+# Латинские буквы-двойники внутри русских слов («пpодaжа oт cобственника»).
+_LATIN_LOOKALIKES = str.maketrans("aceopxhkmty", "асеорхнкмту")
+
+# При слиянии источников сильное значение побеждает слабому.
+_STRONGER = {"isAgent": True, "isByHomeowner": False,
+             "isCalltrackingEnabled": True}
 
 
 # --- Конфиг и данные --------------------------------------------------------
@@ -116,6 +143,57 @@ def build_phone_counts(conn):
     return counts
 
 
+# --- Текст ------------------------------------------------------------------
+
+def match_text(value):
+    """Текст для поиска маркеров: нижний регистр, двойники -> кириллица.
+
+    Без нормализации в анонсах с подменой букв не находятся ни маркеры
+    собственника, ни отрицания («бeз кoмиccии»).
+    """
+    return str(value or "").lower().translate(_LATIN_LOOKALIKES)
+
+
+@lru_cache(maxsize=None)
+def _pattern(text):
+    return re.compile(text, re.IGNORECASE)
+
+
+def _rule_names(rule_text):
+    return [name.strip() for name in (rule_text or "").split(";")
+            if name.strip()]
+
+
+def _text_group(rules, name):
+    return (rules.get("text_agent") or {}).get(name) or {}
+
+
+def _text_hits(group, text):
+    """Имя правила текстовой группы, если текст подходит под шаблон."""
+    if not text:
+        return []
+    for pattern in group.get("patterns") or []:
+        if _pattern(pattern).search(text):
+            return [group["rule"]]
+    return []
+
+
+def hard_rule_names(rules):
+    """Все имена hard-правил: их классификатор не забывает."""
+    names = list(PLATFORM_HARD_RULES)
+    for name in (rules["hard_agent"].get("human_mark_rule"),
+                 _text_group(rules, "self_identification").get("rule")):
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def human_marked(rule_text, rules):
+    """True, если в verdict_rules стоит метка человека (mark_call.py)."""
+    rule = rules["hard_agent"].get("human_mark_rule")
+    return bool(rule) and rule in _rule_names(rule_text)
+
+
 # --- Правила ----------------------------------------------------------------
 
 def _user_type_is_agent(user_type, rules):
@@ -149,14 +227,29 @@ def _author_is_owner(author_type, rules):
 
 
 def classify(row, rec, rules, phone_counts, author_stats):
-    """Один лот -> (verdict, 'правило; правило', soft_score)."""
+    """Один лот -> (verdict, 'правило; правило', soft_score).
+
+    row — колонки listings вместе с прежними verdict/verdict_rules (память
+    сильных признаков), rec — {"raw": оффер, "phone": ...}.
+    """
     row = row or {}
     rec = rec or {}
     raw = raw_of(rec)
     user = raw.get("user") if isinstance(raw.get("user"), dict) else {}
+    stored = set(_rule_names(row.get("verdict_rules")))
+
+    # Метка человека финальна: автоматика её не пересматривает и не дополняет.
+    human_rule = rules["hard_agent"].get("human_mark_rule")
+    if human_marked(row.get("verdict_rules"), rules):
+        return 2, human_rule, 0
 
     hard, soft, owner = [], [], []
     soft_score = 0
+    known_hard = hard_rule_names(rules)
+
+    # Память сильных признаков: данные источника приходят и уходят,
+    # а агентом лот был и остаётся.
+    hard += [name for name in known_hard if name in stored]
 
     # --- Сильные агентские сигналы ---
     if rules["hard_agent"].get("user_is_agent") and user.get("isAgent") is True:
@@ -197,6 +290,20 @@ def classify(row, rec, rules, phone_counts, author_stats):
             soft.append("calltracking_without_platform_calls")
             soft_score += weight
 
+    # --- Текст объявления площадки: самоназванный агент (hard) и «агент
+    # уже есть» (soft). Шаблоны фразовые, по полному тексту: по одному слову
+    # собственника («без агентов», «услуги риэлтора не нужны») не отличить
+    # от агента. Соцпосты живут по своим social-маркерам.
+    text_rules = rules.get("text_agent") or {}
+    if text_rules and rec.get("platform", True):
+        text = match_text(raw.get("description")
+                          or row.get("description_short") or "")
+        hard += _text_hits(text_rules.get("self_identification"), text)
+        has_agent = _text_group(rules, "owner_has_agent")
+        for _ in _text_hits(has_agent, text):
+            soft.append(has_agent["rule"])
+            soft_score += has_agent.get("weight", 1)
+
     # --- Мягкие агентские сигналы ---
     phone = row.get("phone") or rec.get("phone")
     phone_count = phone_counts.get(phone_key(phone), 0) if phone else 0
@@ -214,8 +321,8 @@ def classify(row, rec, rules, phone_counts, author_stats):
             soft.append("author_group")
             soft_score += rules["soft_agent"].get("author_group_weight", 1)
 
-    description = (row.get("description_short")
-                   or raw.get("description") or "").lower()
+    description = match_text(row.get("description_short")
+                             or raw.get("description") or "")
     markers = [marker for marker in rules.get("description_markers", [])
                if marker.lower() in description]
     if len(markers) >= rules["soft_agent"].get("description_markers_min", 3):
@@ -227,8 +334,8 @@ def classify(row, rec, rules, phone_counts, author_stats):
     # должно срабатывать как агентское «комиссия».
     social_rules = rules.get("social") or {}
     if raw.get("_social") or raw.get("_social_source"):
-        social_text = str(raw.get("text") or raw.get("description")
-                          or description or "").lower()
+        social_text = match_text(raw.get("text") or raw.get("description")
+                                 or description)
         owner_hits = [marker for marker in social_rules.get("owner_markers", [])
                       if marker.lower() in social_text]
         if owner_hits:
@@ -262,7 +369,10 @@ def classify(row, rec, rules, phone_counts, author_stats):
     if _author_is_owner(row.get("author_type"), rules):
         owner.append("author_type_owner")
 
+    # Память сильных признаков стоит на своём месте в порядке правил.
     hard = list(dict.fromkeys(hard))
+    hard = ([name for name in known_hard if name in hard]
+            + [name for name in hard if name not in known_hard])
     soft = list(dict.fromkeys(soft))
     owner = list(dict.fromkeys(owner))
 
@@ -287,6 +397,160 @@ def classify(row, rec, rules, phone_counts, author_stats):
     return -1, "no_signals", soft_score
 
 
+# --- Доказательства лота ----------------------------------------------------
+
+def _merge_into(target, data):
+    for key, value in (data or {}).items():
+        if key not in target or target[key] in (None, "", [], {}):
+            target[key] = value
+        elif key in _STRONGER and value is _STRONGER[key] \
+                and target[key] is not value:
+            target[key] = value
+        elif isinstance(target.get(key), dict) and isinstance(value, dict):
+            _merge_into(target[key], value)
+
+
+def evidence_items(source_rows, rec, default_source=None):
+    """[(источник, оффер, текст)] — всё известное о лоте, по приоритету."""
+    items = []
+    for row in source_rows or []:
+        try:
+            data = json.loads(row["raw_json"] or "{}")
+        except (TypeError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        items.append((row["source"], data, row["description"]))
+    offer = raw_of(rec or {})
+    if offer:
+        items.append(((rec or {}).get("source") or default_source or "json",
+                      offer, (rec or {}).get("description")))
+    items.sort(key=lambda item: SOURCE_PRIORITY.get(item[0], 99))
+    return items
+
+
+def merged_raw(items):
+    """Оффер лота из всех доказательств. Тексты соцпостов — в raw['text']."""
+    raw, social_texts = {}, []
+    for source, data, description in items:
+        _merge_into(raw, data)
+        if source in SOCIAL_SOURCES:
+            raw["_social"] = True
+            raw["_social_source"] = source
+            text = data.get("text") or description or ""
+            if text:
+                social_texts.append(text)
+    if social_texts:
+        raw["text"] = "\n".join(social_texts)
+    return raw
+
+
+def merged_row(listing, source_rows, rules, offer=None):
+    """Колонки лота со всех источников: агентское побеждает собственническое.
+
+    В author_type идут значения колонки, записи источников и верхнеуровневый
+    userType оффера — ровно то, что json_to_db пишет в колонку. userType
+    внутри user классификатор учитывает сам (user_type_agent).
+    """
+    row = dict(listing)
+    offer = offer or {}
+
+    author_types = [row.get("author_type"), offer.get("userType")]
+    author_types += [item["author_type"] for item in source_rows]
+    author_types = [item for item in author_types if item]
+    agents = [item for item in author_types if _author_is_agent(item, rules)]
+    owners = [item for item in author_types if _author_is_owner(item, rules)]
+    if agents:
+        row["author_type"] = agents[0]
+    elif owners:
+        row["author_type"] = owners[0]
+
+    homeowners = [row.get("is_by_homeowner")]
+    homeowners += [item["is_by_homeowner"] for item in source_rows]
+    homeowners.append(offer.get("isByHomeowner"))
+    if 0 in homeowners:
+        row["is_by_homeowner"] = 0
+    elif 1 in homeowners:
+        row["is_by_homeowner"] = 1
+
+    calltracking = [row.get("is_calltracking_enabled")]
+    calltracking += [item["is_calltracking_enabled"] for item in source_rows]
+    calltracking.append(offer.get("isCalltrackingEnabled"))
+    if 1 in calltracking:
+        row["is_calltracking_enabled"] = 1
+    elif 0 in calltracking:
+        row["is_calltracking_enabled"] = 0
+
+    # Коллтрекинг — свойство карточки, а не выбранного телефона: даже если
+    # при слиянии победил соцномер, факт приёма звонков через площадку
+    # остаётся сильным агентским сигналом.
+    platform_calls = [row.get("phone_is_calltracking")]
+    platform_calls += [item["phone_is_calltracking"] for item in source_rows]
+    if 1 in platform_calls:
+        row["phone_is_calltracking"] = 1
+
+    risks = [value for value in
+             ([row.get("agent_risk")]
+              + [item["agent_risk"] for item in source_rows])
+             if value is not None]
+    if risks:
+        row["agent_risk"] = max(risks)
+    return row
+
+
+def verdict_for(listing, source_rows, rec, rules, phone_counts, author_stats):
+    """(verdict, 'правила') по всем доказательствам лота.
+
+    Одна функция для полного прогона и для пересчёта одного лота при
+    слиянии: иначе вердикт зависел бы от того, каким путём лот пересчитали.
+    """
+    rec = dict(rec or {})
+    offer = raw_of(rec)
+    row = merged_row(listing, source_rows or [], rules, offer)
+    items = evidence_items(
+        source_rows, rec, default_source=listing.get("source"))
+    rec["raw"] = merged_raw(items)
+    # Есть доказательство с площадки — текстовые правила объявления уместны.
+    rec["platform"] = any(source not in SOCIAL_SOURCES
+                          for source, _, _ in items)
+    return classify(row, rec, rules, phone_counts, author_stats)[:2]
+
+
+def source_rows_of(conn, listing_id=None):
+    """Сырые записи, слитые в лоты: {listing_id: [raw_listings, ...]}."""
+    conn.row_factory = sqlite3.Row
+    sources = defaultdict(list)
+    sql = ("SELECT ls.listing_id, rl.* FROM listing_sources ls "
+           "JOIN raw_listings rl ON rl.source=ls.source "
+           " AND rl.source_id=ls.source_id")
+    for row in conn.execute(
+            sql + (" WHERE ls.listing_id=?" if listing_id else ""),
+            (listing_id,) if listing_id else ()):
+        sources[row["listing_id"]].append(row)
+    return sources
+
+
+def listing_verdict(conn, listing_id, rules, phone_counts, author_stats,
+                    by_url=None):
+    """Пересчитать один лот и записать вердикт.
+
+    -> (verdict, 'правила'); (None, None), если лота нет.
+    """
+    conn.row_factory = sqlite3.Row
+    listing = conn.execute("SELECT * FROM listings WHERE url=?",
+                           (listing_id,)).fetchone()
+    if not listing:
+        return None, None
+    verdict, rule_text = verdict_for(
+        dict(listing), source_rows_of(conn, listing_id).get(listing_id, []),
+        by_url.get(listing_id, {}) if by_url else {},
+        rules, phone_counts, author_stats)
+    conn.execute(
+        "UPDATE listings SET verdict=?, verdict_rules=? WHERE url=?",
+        (verdict, rule_text, listing_id))
+    return verdict, rule_text
+
+
 # --- Прогон -----------------------------------------------------------------
 
 def run(conn, listings, apply=False, limit=0, city=None, rules=None,
@@ -297,6 +561,7 @@ def run(conn, listings, apply=False, limit=0, city=None, rules=None,
         by_url[listing_url(lid, rec)] = rec
     author_stats = build_author_stats(listings or {})
     phone_counts = build_phone_counts(conn)
+    sources = source_rows_of(conn)
 
     sql = ("SELECT url, city, source, author_type, is_owner, agent_risk, "
            "is_by_homeowner, is_calltracking_enabled, phone, "
@@ -321,15 +586,17 @@ def run(conn, listings, apply=False, limit=0, city=None, rules=None,
         "verdicts": Counter({-1: 0, 1: 0, 2: 0}),
         "rules": Counter(),
         "by_city": {},
+        # Что изменится/изменилось: "1->2" и т.п. Для отчётов до-после.
+        "changes": Counter(),
     }
     processed = 0
     for raw_row in conn.execute(sql, params):
         row = dict(raw_row)
         if limit and processed >= limit:
             break
-        rec = by_url.get(row["url"], {})
-        verdict, rule_text, _ = classify(
-            row, rec, rules, phone_counts, author_stats)
+        verdict, rule_text = verdict_for(
+            row, sources.get(row["url"], []), by_url.get(row["url"]),
+            rules, phone_counts, author_stats)
 
         stats["total"] += 1
         stats["verdicts"][verdict] += 1
@@ -342,6 +609,8 @@ def run(conn, listings, apply=False, limit=0, city=None, rules=None,
         city_counts[verdict] += 1
         processed += 1
 
+        if row.get("verdict") != verdict:
+            stats["changes"]["%s->%s" % (row.get("verdict"), verdict)] += 1
         if apply and (row.get("verdict") != verdict
                       or row.get("verdict_rules") != rule_text):
             conn.execute(
@@ -362,6 +631,9 @@ def print_stats(stats, apply, city=None):
         mode, city or "все", stats["total"], stats["updated"]))
     print("verdict: 1 (собственник)=%d, 2 (агент)=%d, -1 (не знаем)=%d" % (
         stats["verdicts"][1], stats["verdicts"][2], stats["verdicts"][-1]))
+    if stats["changes"]:
+        print("переходы вердикта: " + ", ".join(
+            "%s=%d" % item for item in sorted(stats["changes"].items())))
     print("правила:")
     for name, number in stats["rules"].most_common(15):
         print("  %-38s %d" % (name, number))
@@ -405,6 +677,8 @@ def main(argv=None):
                     city=args.city, rules=rules, only_null=args.only_null)
     finally:
         conn.close()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print_stats(stats, args.apply, args.city)
     return 0
 

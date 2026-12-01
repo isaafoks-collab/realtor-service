@@ -204,13 +204,18 @@ for lid, rec in listings.items():
 
 conn.commit()
 
-# F2: после записи закрыть verdict у новых строк (только NULL, идемпотентно).
-verdict_stats = owner_classifier.run(
-    conn, listings, apply=True, only_null=True)
-print("verdict backfill: проверено=%d, обновлено=%d (1=%d, 2=%d, -1=%d)" % (
+# F2: вердикт — функция от доказательств, а не разовая метка. Пересчитываем
+# все строки: данные лота меняются между прогонами («только id» -> полный
+# оффер и обратно), и вердикт по старым данным протухает. Сильные признаки
+# классификатор не забывает, метку человека не трогает.
+verdict_stats = owner_classifier.run(conn, listings, apply=True)
+print("verdict: проверено=%d, обновлено=%d (1=%d, 2=%d, -1=%d)" % (
     verdict_stats["total"], verdict_stats["updated"],
     verdict_stats["verdicts"][1], verdict_stats["verdicts"][2],
     verdict_stats["verdicts"][-1]))
+if verdict_stats["changes"]:
+    print("verdict переходы: " + ", ".join(
+        "%s=%d" % item for item in sorted(verdict_stats["changes"].items())))
 
 total = conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0]
 own_total = conn.execute("SELECT COUNT(*) FROM listings WHERE is_owner=1").fetchone()[0]

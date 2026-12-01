@@ -34,7 +34,7 @@ from sources.base import RawListing, SourceBlocked, SourceError
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DB = os.path.join(ROOT, "listings.db")
 DEFAULT_CITY = "Одинцово"
-SOURCE_PRIORITY = {"cian": 0, "yandex": 1, "telegram": 2, "vk": 3}
+SOURCE_PRIORITY = owner_classifier.SOURCE_PRIORITY
 PHONE_PRIORITY = {"social": 3, "direct": 2, "calltracking": 1}
 STREET_TOKENS = ("ул", "пр-т", "пр-д", "пер", "наб", "б-р", "ш", "мкр",
                  "пос", "дер", "с", "р-н")
@@ -476,90 +476,11 @@ def add_source(conn, listing_id, raw, seen_at=None):
 
 # --- Вердикт ----------------------------------------------------------------
 
-def _merged_raw(rows):
-    ordered = sorted(rows, key=lambda row: SOURCE_PRIORITY.get(
-        row["source"], 99))
-    raw, social_texts = {}, []
-    for row in ordered:
-        try:
-            data = json.loads(row["raw_json"] or "{}")
-        except (TypeError, ValueError):
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
-        for key, value in data.items():
-            if key not in raw or raw[key] in (None, "", [], {}):
-                raw[key] = value
-        if row["source"] in ("telegram", "vk"):
-            raw["_social"] = True
-            raw["_social_source"] = row["source"]
-            text = data.get("text") or row["description"] or ""
-            if text:
-                social_texts.append(text)
-    if social_texts:
-        raw["text"] = "\n".join(social_texts)
-    return raw
-
-
-def _merged_row(listing, rows, rules):
-    row = dict(listing)
-    author_types = [item["author_type"] for item in rows
-                    if item["author_type"]]
-    agents = [item for item in author_types
-              if owner_classifier._author_is_agent(item, rules)]
-    owners = [item for item in author_types
-              if owner_classifier._author_is_owner(item, rules)]
-    if agents:
-        row["author_type"] = agents[0]
-    elif owners:
-        row["author_type"] = owners[0]
-
-    homeowners = [item["is_by_homeowner"] for item in rows
-                  if item["is_by_homeowner"] is not None]
-    if 0 in homeowners:
-        row["is_by_homeowner"] = 0
-    elif 1 in homeowners:
-        row["is_by_homeowner"] = 1
-
-    calltracking = [item["is_calltracking_enabled"] for item in rows
-                    if item["is_calltracking_enabled"] is not None]
-    if 1 in calltracking:
-        row["is_calltracking_enabled"] = 1
-    elif 0 in calltracking:
-        row["is_calltracking_enabled"] = 0
-    # Коллтрекинг — свойство карточки, а не выбранного телефона: даже если
-    # при слиянии победил соцномер, факт приёма звонков через площадку
-    # остаётся сильным агентским сигналом.
-    platform_calls = [item["phone_is_calltracking"] for item in rows
-                      if item["phone_is_calltracking"] is not None]
-    if 1 in platform_calls:
-        row["phone_is_calltracking"] = 1
-
-    risks = [item["agent_risk"] for item in rows
-             if item["agent_risk"] is not None]
-    if risks:
-        row["agent_risk"] = max(risks)
-    return row
-
-
 def recalc_listing(conn, listing_id, rules, phone_counts, author_stats):
-    listing = conn.execute("SELECT * FROM listings WHERE url=?",
-                           (listing_id,)).fetchone()
-    if not listing:
-        return None, None
-    rows = conn.execute(
-        "SELECT rl.* FROM listing_sources ls "
-        "JOIN raw_listings rl ON rl.source=ls.source "
-        " AND rl.source_id=ls.source_id "
-        "WHERE ls.listing_id=?", (listing_id,)).fetchall()
-    row = _merged_row(dict(listing), rows, rules)
-    raw = _merged_raw(rows) if rows else {}
-    verdict, rule_text, _ = owner_classifier.classify(
-        row, {"raw": raw}, rules, phone_counts, author_stats)
-    conn.execute(
-        "UPDATE listings SET verdict=?, verdict_rules=? WHERE url=?",
-        (verdict, rule_text, listing_id))
-    return verdict, rule_text
+    """Пересчёт лота после слияния. Считает owner_classifier.listing_verdict —
+    та же функция, что и полный прогон, чтобы пути не расходились."""
+    return owner_classifier.listing_verdict(
+        conn, listing_id, rules, phone_counts, author_stats)
 
 
 # --- Здоровье источников ----------------------------------------------------
@@ -598,7 +519,8 @@ def record_health(conn, entry, attempted_at=None):
 def health_rows(conn):
     return [dict(row) for row in conn.execute(
         "SELECT source, status, last_error, success_count, failure_count, "
-        "last_success_at, last_attempt_at, notes FROM source_health "
+        "last_success_at, last_attempt_at, notes, incident_count, "
+        "last_incident_at, last_incident FROM source_health "
         "ORDER BY source")]
 
 
@@ -799,8 +721,15 @@ def print_report(stats, health, diagnostics, mode, db_path, city):
         print("  —")
     for row in health:
         print("  %-28s %-8s ok=%d fail=%d %s" % (
-            row["source"], row["status"], row["success_count"],
+            row["source"], row["status"] or "—", row["success_count"],
             row["failure_count"], row.get("last_error") or ""))
+    incidents = [row for row in health if row.get("incident_count")]
+    if incidents:
+        print("инциденты (лот-агент дошёл до выдачи, помечен после звонка):")
+        for row in incidents:
+            print("  %-28s %3d  последний %s  %s" % (
+                row["source"], row["incident_count"],
+                row["last_incident_at"], row["last_incident"]))
 
     print("топ-10 диагностик Telegram-регэкспов (кандидаты в ложные):")
     if not diagnostics:

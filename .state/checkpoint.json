@@ -1,10 +1,10 @@
 {
   "project": "realtor-service",
-  "updated_at": "2026-12-01T06:41:00+03:00",
+  "updated_at": "2026-12-01T23:12:01+03:00",
   "phase": "F2",
-  "status": "applied",
-  "last_commit": "F2 apply + rules fix (см. git log)",
-  "last_commit_note": "c6cace7 — F2 dry-run ready; текущий коммит — apply, group-rules filter, verdict backfill",
+  "status": "done",
+  "last_commit": "F2 closed: audit + stale-verdict fix + text rules + mark_call (см. git log)",
+  "last_commit_note": "1ff4095 — F2 apply + rules fix; текущий коммит — закрытие F2 (аудит, пересчёт вердиктов, mark_call)",
   "phases": {
     "F0": {
       "status": "done",
@@ -15,8 +15,8 @@
       "notes": "owner_classifier: hard/soft rules of owner_rules.json; verdict -1/1/2 on all 22104 lots; incident 10/10 -> 2; /api/search only verdict=1; regression test 8 tests"
     },
     "F2": {
-      "status": "applied",
-      "notes": "sources/: cian, yandex, telegram (t.me/s), vk (wall.get, blocked:needs_token); raw_listings + listing_sources + source_health; дедуп cadastralNumber -> нормализованный адрес -> (source,source_id); соцтелефон приоритетнее коллтрекинга; verdict пересчитывается F1-классификатором; APPLY 01.12.2026 по Одинцово (cian+yandex+telegram fixture, VK не запускался); правило candidate requires price + social.stop_phrases; backfill verdict IS NULL; json_to_db классифицирует новые строки"
+      "status": "done",
+      "notes": "closed 01.12.2026. Adversarial-аудит (seed 20261201) нашёл в выдаче 42 лота-агента с verdict=1: вердикты считались один раз, json_to_db досчитывал только NULL, данные лотов менялись. Общий фикс: вердикт пересчитывается в каждом прогоне конвейера единой функцией verdict_for (listings + listings.json + raw_listings); hard-признак не забывается; метка человека финальна; правила text_agent (самоназванный агент — hard, «уже есть агент» — soft вес 2); нормализация латинских двойников букв. mark_call --result agent: verdict=2 human_marked_agent + инцидент в source_health всем источникам лота. Применено 23:03:30: 179 строк, 1->2 = 42, -1->2 = 119, понижений нет. VK по-прежнему blocked:needs_token; Авито вне F2; t.me проверяется при F7"
     },
     "F3": {
       "status": "not_started",
@@ -58,25 +58,28 @@
       "priced_owner": 51
     },
     "live_db": {
-      "checked_at": "2026-12-01T06:39:59+03:00",
-      "rows": 22561,
+      "checked_at": "2026-12-01T23:12:01+03:00",
+      "rows": 23536,
       "verdict_all": {
-        "1_owner": 3618,
-        "2_agent": 16565,
-        "-1_unknown": 2378,
+        "1_owner": 3689,
+        "2_agent": 17588,
+        "-1_unknown": 2259,
         "null": 0
       },
       "verdict_odintsovo": {
-        "total": 371,
+        "total": 391,
         "1_owner": 59,
-        "2_agent": 227,
-        "-1_unknown": 85,
+        "2_agent": 250,
+        "-1_unknown": 82,
         "null": 0
       },
+      "search_visible_all": 3370,
+      "search_visible_odintsovo": 52,
       "raw_listings": 49,
       "listing_sources": 49,
       "source_health": 3,
-      "journal_mode": "wal"
+      "journal_mode": "wal",
+      "note": "база живая: планировщик каждые 6 ч (parser_cian -> parser_yandex -> json_to_db); в 22:31 цикл добавил строки, поэтому 23536, а не 22561 из прошлого чекпоинта"
     },
     "incident_odintsovo_10": {
       "lots": 10,
@@ -89,12 +92,36 @@
       "city": "Одинцово",
       "mode": "APPLY",
       "sources": {
-        "cian": {"fetched": 28, "new": 14, "dedup": 14, "updated": 0, "owners": 0},
-        "yandex": {"fetched": 20, "new": 0, "dedup": 5, "updated": 15, "owners": 1},
-        "telegram_fixture": {"fetched": 1, "new": 1, "dedup": 0, "updated": 0, "owners": 0},
-        "vk": {"status": "not_run_blocked_needs_token"}
+        "cian": {
+          "fetched": 28,
+          "new": 14,
+          "dedup": 14,
+          "updated": 0,
+          "owners": 0
+        },
+        "yandex": {
+          "fetched": 20,
+          "new": 0,
+          "dedup": 5,
+          "updated": 15,
+          "owners": 1
+        },
+        "telegram_fixture": {
+          "fetched": 1,
+          "new": 1,
+          "dedup": 0,
+          "updated": 0,
+          "owners": 0
+        },
+        "vk": {
+          "status": "not_run_blocked_needs_token"
+        }
       },
-      "verdicts_touched": {"1_owner": 1, "2_agent": 47, "-1_unknown": 1},
+      "verdicts_touched": {
+        "1_owner": 1,
+        "2_agent": 47,
+        "-1_unknown": 1
+      },
       "address_norm_backfilled": 19446,
       "new_rows_total": 15,
       "rows_before": 22546,
@@ -102,10 +129,25 @@
       "raw_listings": 49,
       "listing_sources": 49,
       "source_health": {
-        "cian": {"status": "ok", "success": 1, "failure": 0},
-        "yandex": {"status": "ok", "success": 1, "failure": 0},
-        "telegram:fixture": {"status": "fixture", "success": 1, "failure": 0},
-        "vk": {"status": "not_run", "reason": "blocked:needs_token"}
+        "cian": {
+          "status": "ok",
+          "success": 1,
+          "failure": 0
+        },
+        "yandex": {
+          "status": "ok",
+          "success": 1,
+          "failure": 0
+        },
+        "telegram:fixture": {
+          "status": "fixture",
+          "success": 1,
+          "failure": 0
+        },
+        "vk": {
+          "status": "not_run",
+          "reason": "blocked:needs_token"
+        }
       },
       "telegram_diagnostics": {
         "rent_skipped": 4,
@@ -118,9 +160,17 @@
       "command": "python owner_classifier.py --only-null --apply",
       "total": 435,
       "updated": 435,
-      "verdicts": {"1_owner": 82, "2_agent": 353, "-1_unknown": 0},
+      "verdicts": {
+        "1_owner": 82,
+        "2_agent": 353,
+        "-1_unknown": 0
+      },
       "original_null": 442,
-      "original_null_verdicts": {"1_owner": 83, "2_agent": 359, "-1_unknown": 0},
+      "original_null_verdicts": {
+        "1_owner": 83,
+        "2_agent": 359,
+        "-1_unknown": 0
+      },
       "classified_by_apply_before_backfill": 7,
       "null_left": 0,
       "bad_verdict_left": 0
@@ -129,31 +179,189 @@
       "at": "2026-12-01T06:14:00+03:00",
       "live_db_rows": 22546,
       "sources": {
-        "cian": {"fetched": 28, "new": 14, "dedup": 14, "updated": 0, "owners": 0},
-        "yandex": {"fetched": 20, "new": 0, "dedup": 5, "updated": 15, "owners": 1},
-        "telegram_fixture": {"fetched": 1, "new": 1, "dedup": 0, "updated": 0, "owners": 0},
-        "vk": {"status": "blocked:needs_token"}
+        "cian": {
+          "fetched": 28,
+          "new": 14,
+          "dedup": 14,
+          "updated": 0,
+          "owners": 0
+        },
+        "yandex": {
+          "fetched": 20,
+          "new": 0,
+          "dedup": 5,
+          "updated": 15,
+          "owners": 1
+        },
+        "telegram_fixture": {
+          "fetched": 1,
+          "new": 1,
+          "dedup": 0,
+          "updated": 0,
+          "owners": 0
+        },
+        "vk": {
+          "status": "blocked:needs_token"
+        }
       },
-      "verdicts_touched": {"1_owner": 1, "2_agent": 47, "-1_unknown": 1},
+      "verdicts_touched": {
+        "1_owner": 1,
+        "2_agent": 47,
+        "-1_unknown": 1
+      },
       "address_norm_backfilled": 19446
     },
     "telegram_channel_audit": {
       "at": "2026-12-01T06:10:00+03:00",
       "method": "RSS-прокси tg.i-c-a.su/rss/<channel>, 1–10 последних постов, строгая продажа: цена + комнаты/площадь/кадастр, без арендных маркеров",
       "channels": {
-        "odiapartsale": {"profile": "недвижимость (продажа)", "posts": 2, "valid_sales": 1, "enabled": true},
-        "odiarenda": {"profile": "недвижимость (аренда)", "posts": 8, "valid_sales": 0, "enabled": true},
-        "odintsovo_info": {"profile": "новости", "posts": 1, "valid_sales": 0, "enabled": false},
-        "odintsovo1": {"profile": "новости района", "posts": 4, "valid_sales": 0, "enabled": false},
-        "serdce_odin_info": {"profile": "новости/ЖКХ", "posts": 10, "valid_sales": 0, "enabled": false},
-        "odintsovo_live": {"profile": "городские новости", "posts": 9, "valid_sales": 0, "enabled": false},
-        "odi_city": {"profile": "городские новости", "posts": 2, "valid_sales": 0, "enabled": false}
+        "odiapartsale": {
+          "profile": "недвижимость (продажа)",
+          "posts": 2,
+          "valid_sales": 1,
+          "enabled": true
+        },
+        "odiarenda": {
+          "profile": "недвижимость (аренда)",
+          "posts": 8,
+          "valid_sales": 0,
+          "enabled": true
+        },
+        "odintsovo_info": {
+          "profile": "новости",
+          "posts": 1,
+          "valid_sales": 0,
+          "enabled": false
+        },
+        "odintsovo1": {
+          "profile": "новости района",
+          "posts": 4,
+          "valid_sales": 0,
+          "enabled": false
+        },
+        "serdce_odin_info": {
+          "profile": "новости/ЖКХ",
+          "posts": 10,
+          "valid_sales": 0,
+          "enabled": false
+        },
+        "odintsovo_live": {
+          "profile": "городские новости",
+          "posts": 9,
+          "valid_sales": 0,
+          "enabled": false
+        },
+        "odi_city": {
+          "profile": "городские новости",
+          "posts": 2,
+          "valid_sales": 0,
+          "enabled": false
+        }
       }
     },
     "tests": {
-      "total": 184,
+      "total": 208,
       "f2_sources": 21,
-      "status": "OK"
+      "mark_call": 9,
+      "verdict_recompute": 15,
+      "status": "OK",
+      "command": "python -m unittest discover -p \"test_*.py\" < /dev/null",
+      "note": "без '< /dev/null' test_setup_script.test_from_token_file ждёт stdin оболочки 120 с и падает по таймауту — TASK.md п. 7"
+    },
+    "f2_close": {
+      "audit": {
+        "at": "2026-12-01T23:01:06+03:00",
+        "command": "python scripts/audit_owners.py --city Одинцово --sample 20 --seed 20261201",
+        "seed": 20261201,
+        "city": "Одинцово",
+        "verdict1_in_city": 59,
+        "sample": 20,
+        "sample_clean": 16,
+        "sample_raw_empty_unverifiable": 4,
+        "sample_stale": 0,
+        "whole_city": {
+          "checked": 59,
+          "clean": 52,
+          "raw_empty": 7,
+          "stale": 0
+        },
+        "raw_empty_note": "ЦИАН «только id» (HTML-режим без оффера): verdict=1 по бейджу «Собственник», проверить isAgent/userType нечем; нет цены — в выдачу не попадают",
+        "stale_db_before": {
+          "at": "2026-12-01T23:01:27+03:00",
+          "verdict1": 3731,
+          "stale": 42,
+          "stale_in_search": 42,
+          "by_reason": {
+            "cian_realtor_not_commerce_calltracking": 19,
+            "yandex_text_owner_has_agent": 20,
+            "yandex_text_self_identified_agent": 3
+          },
+          "other_transition": "-1->2 = 119: ЦИАН «только id» -> полный оффер агента, в выдаче не были"
+        },
+        "rejected_hypotheses": {
+          "homoglyphs": "латинские двойники букв: 42% у OWNER против 53% у AGENT (Яндекс) — не разделяет, правило не вводилось",
+          "agentName": "среди OWNER Яндекса имён, похожих на агентство, нет"
+        }
+      },
+      "before": {
+        "at": "2026-12-01T23:01:00+03:00",
+        "verdict_all": {
+          "1_owner": 3731,
+          "2_agent": 17427,
+          "-1_unknown": 2378,
+          "null": 0
+        },
+        "verdict_odintsovo": {
+          "total": 391,
+          "1_owner": 59,
+          "2_agent": 247,
+          "-1_unknown": 85,
+          "null": 0
+        },
+        "search_visible_all": 3412,
+        "search_visible_odintsovo": 52
+      },
+      "apply": {
+        "at": "2026-12-01T23:03:30+03:00",
+        "command": "python owner_classifier.py --apply",
+        "rows": 23536,
+        "updated": 179,
+        "transitions": {
+          "1->2": 42,
+          "-1->2": 119,
+          "downgrades": 0
+        },
+        "second_apply_updated": 0,
+        "stale_check_after": 0
+      },
+      "after": {
+        "at": "2026-12-01T23:12:01+03:00",
+        "verdict_all": {
+          "1_owner": 3689,
+          "2_agent": 17588,
+          "-1_unknown": 2259,
+          "null": 0
+        },
+        "verdict_odintsovo": {
+          "total": 391,
+          "1_owner": 59,
+          "2_agent": 250,
+          "-1_unknown": 82,
+          "null": 0
+        },
+        "search_visible_all": 3370,
+        "search_visible_odintsovo": 52
+      },
+      "text_rules_in_db": {
+        "text_owner_has_agent; soft_agent_override": 20,
+        "text_self_identified_agent; hard_agent_override": 3,
+        "platform_agents_with_text_self_identified": 18
+      },
+      "mark_call": {
+        "lots_marked": 0,
+        "source_health_incidents": 0,
+        "note": "команда готова и покрыта тестами; в живой базе меток ещё не ставили"
+      }
     }
   },
   "backup": {
@@ -167,21 +375,33 @@
       "bytes": 30076928,
       "restore_check": "OK",
       "created_at": "2026-11-30T20:09:35+03:00"
+    },
+    "pre_mark": {
+      "path": "backups/db_20261201_pre_mark.db",
+      "created_at": "2026-12-01T23:01:00+03:00",
+      "bytes": 43102208,
+      "rows": 23536,
+      "restore_check": "OK"
     }
   },
   "notes": [
     "pipeline+search закрыт до F-фаз коммитом c33c210",
     "F0 закрыт коммитом 43f43e4",
     "F1 закрыт коммитом b93d869",
-    "F2 dry-run ready закрыт коммитом c6cace7; текущий коммит — apply + rules fix + backfill",
-    "F2 apply 01.12.2026: cian 14 новых, yandex 15 обновлено, telegram fixture 1 новый; VK не запускался (blocked:needs_token)",
-    "F2: candidate requires price + social.stop_phrases в owner_rules.json; правила группы отсекаются до парсинга",
-    "F2: backfill 442 NULL -> 1=83, 2=359, -1=0; NULL не осталось",
-    "json_to_db после записи вызывает owner_classifier --only-null; дыра с verdict NULL закрыта в daily pipeline",
-    "F2: t.me локально недоступен, RSS-прокси не встроен в прод-адаптер; проверка с сервера 178.22.24.39 при F7 (TASK.md п.4)",
+    "F2 apply + rules fix — коммит 1ff4095 (cian 14 новых, yandex 15 обновлено, telegram fixture 1 новый; VK не запускался)",
+    "F2 закрыт 01.12.2026: в выдаче было 42 лота-агента с verdict=1 (19 ЦИАН realtor_not_commerce+коллтрекинг, 20 Яндекс «уже есть агент», 3 самоназванных агента). Причина: вердикты считались один раз (30.11 20:15), json_to_db досчитывал только NULL, данные лотов между прогонами меняются",
+    "F2: вердикт пересчитывается в каждом прогоне json_to_db единой функцией owner_classifier.verdict_for (listings + listings.json + raw_listings); полный прогон и пересчёт при слиянии не расходятся",
+    "F2: hard-признак не забывается — сработавшее правило остаётся в verdict_rules, когда данные источника пропадают («только id»); сброс только вручную",
+    "F2: owner_rules v2 — text_agent.self_identification (hard), text_agent.owner_has_agent (soft, вес 2: собственник, но агент уже есть); текстовые правила не действуют на соцпосты",
+    "F2: mark_call.py --result agent — verdict=2 + human_marked_agent, лот сразу вне /api/search, инцидент в source_health (incident_count, last_incident) всем источникам лота; повторная метка — без второго инцидента",
+    "F2: аудит seed 20261201 по Одинцово — 20 из 59: 16 чистые, 4 ЦИАН без raw (не в выдаче); вся выдача города 52 чистых из 59, протухших нет",
+    "F2: ограничения данных — Яндекс без id автора и с анонсом ~250 знаков (TASK.md п. 6); 7 лотов ЦИАН Одинцово «только id» держат verdict=1 по бейджу, в выдачу не попадают",
+    "F2: кандидат требует цену + social.stop_phrases; правила группы отсекаются до парсинга; json_to_db после записи пересчитывает все вердикты",
+    "F2: t.me локально недоступен, RSS-прокси не встроен в прод-адаптер; проверка с сервера 178.22.24.39 при F7 (TASK.md п. 4)",
     "F2: аудит каналов 01.12.2026; включены только odiapartsale и odiarenda, 5 новостных заглушек enabled:false",
     "F4-содержимое сделано ранее: требует привязки к фазам",
     "причина инцидента Одинцово: owner_check v1.1 не читал user.isAgent/userType, agent_risk=0 у 10 агентских лотов",
-    "most/ — другой проект, не трогать и не коммитить"
+    "most/ — другой проект, не трогать и не коммитить",
+    "запись в most/resheniya.md не делалась: промпт запрещал трогать most/ — решение ждёт записи мастером"
   ]
 }

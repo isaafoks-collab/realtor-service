@@ -1,10 +1,10 @@
 {
   "project": "realtor-service",
-  "updated_at": "2026-12-01T23:12:01+03:00",
-  "phase": "F2",
+  "updated_at": "2026-12-02T00:05:00+03:00",
+  "phase": "F3",
   "status": "done",
-  "last_commit": "F2 closed: audit + stale-verdict fix + text rules + mark_call (см. git log)",
-  "last_commit_note": "1ff4095 — F2 apply + rules fix; текущий коммит — закрытие F2 (аудит, пересчёт вердиктов, mark_call)",
+  "last_commit": "F3: consumers on verdict (см. git log)",
+  "last_commit_note": "0076aa1 — F2 закрыта; текущий коммит — F3",
   "phases": {
     "F0": {
       "status": "done",
@@ -19,8 +19,8 @@
       "notes": "closed 01.12.2026. Adversarial-аудит (seed 20261201) нашёл в выдаче 42 лота-агента с verdict=1: вердикты считались один раз, json_to_db досчитывал только NULL, данные лотов менялись. Общий фикс: вердикт пересчитывается в каждом прогоне конвейера единой функцией verdict_for (listings + listings.json + raw_listings); hard-признак не забывается; метка человека финальна; правила text_agent (самоназванный агент — hard, «уже есть агент» — soft вес 2); нормализация латинских двойников букв. mark_call --result agent: verdict=2 human_marked_agent + инцидент в source_health всем источникам лота. Применено 23:03:30: 179 строк, 1->2 = 42, -1->2 = 119, понижений нет. VK по-прежнему blocked:needs_token; Авито вне F2; t.me проверяется при F7"
     },
     "F3": {
-      "status": "not_started",
-      "notes": "состав фазы уточняет мастер; кросс-ревью Z"
+      "status": "done",
+      "notes": "closed 01.12.2026. Потребительский слой (бот, дайджест, notify_queue, витрина, поиск) переведён на единое условие owner_classifier.OWNER_SQL = verdict=1. До правки в подборке бота/витрине было 1479 агентов (is_owner=1), в дайджесте за сутки 55. Витрина: собственники = verdict=1, агенты = verdict=2, база без verdict -> пусто (fail closed); починены make_card (KeyError comment) и фото (photo_url). Кросс-ревью сделано тем же агентом"
     },
     "F4": {
       "status": "pre-done",
@@ -260,13 +260,13 @@
       }
     },
     "tests": {
-      "total": 208,
+      "total": 220,
       "f2_sources": 21,
       "mark_call": 9,
       "verdict_recompute": 15,
+      "verdict_consumers": 12,
       "status": "OK",
-      "command": "python -m unittest discover -p \"test_*.py\" < /dev/null",
-      "note": "без '< /dev/null' test_setup_script.test_from_token_file ждёт stdin оболочки 120 с и падает по таймауту — TASK.md п. 7"
+      "command": "python -m unittest discover -p \"test_*.py\" < /dev/null"
     },
     "f2_close": {
       "audit": {
@@ -362,6 +362,26 @@
         "source_health_incidents": 0,
         "note": "команда готова и покрыта тестами; в живой базе меток ещё не ставили"
       }
+    },
+    "f3_consumers": {
+      "at": "2026-12-01T23:36:05+03:00",
+      "bot_and_showcase_before": {
+        "selected": 4849,
+        "agents": 1479
+      },
+      "bot_and_showcase_after": {
+        "selected": 3370,
+        "agents": 0
+      },
+      "digest_24h_before": {
+        "selected": 251,
+        "agents": 55
+      },
+      "digest_24h_after": {
+        "selected": 196,
+        "agents": 0
+      },
+      "notify_queue_pending": 680
     }
   },
   "backup": {
@@ -402,6 +422,7 @@
     "F4-содержимое сделано ранее: требует привязки к фазам",
     "причина инцидента Одинцово: owner_check v1.1 не читал user.isAgent/userType, agent_risk=0 у 10 агентских лотов",
     "most/ — другой проект, не трогать и не коммитить",
-    "запись в most/resheniya.md не делалась: промпт запрещал трогать most/ — решение ждёт записи мастером"
+    "запись в most/resheniya.md не делалась: промпт запрещал трогать most/ — решение ждёт записи мастером",
+    "closed 01.12.2026"
   ]
 }

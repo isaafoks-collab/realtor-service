@@ -15,6 +15,7 @@
 """
 import argparse
 import datetime
+import html
 import io
 import os
 import sqlite3
@@ -154,11 +155,12 @@ def fmt_comment(row):
 
 def make_card(row):
     """Один лот → HTML-карточка."""
-    url, city, title, price, rooms, area, author_type, is_owner, price_dropped, floor, floors_total, source, detected_at = row
+    (url, city, title, price, rooms, area, author_type, is_owner, price_dropped,
+     floor, floors_total, source, detected_at, photo_url) = row
     photo = ""
-    # Если в источнике есть фото — показываем (пока нет, оставляем пусто)
-    if source:
-        photo = '<img src="%s" alt="%s" loading="lazy">' % (source, title or "фото")
+    if photo_url:
+        photo = '<img src="%s" alt="%s" loading="lazy">' % (
+            html.escape(photo_url, quote=True), html.escape(title or "фото"))
     
     address = city or "—"
     if title and title != address:
@@ -171,39 +173,52 @@ def make_card(row):
   {photo}
   <div class="price">{price}</div>
   <div class="address">{address}</div>
-  <div class="area">{area}{comment}</div>
+  <div class="area">{area}</div>
   <a class="btn" href="{url}">Открыть объявление</a>
 </div>
 """.format(
         photo=photo,
         price=fmt_price(price),
-        address=address,
-        area=fmt_area(area) + (" — " + comment if comment else ""),
-        url=url
+        address=html.escape(address),
+        area=fmt_area(area) + (" — " + html.escape(comment) if comment else ""),
+        url=html.escape(url, quote=True)
     )
     return card.strip()
 
-def main():
+SELECT_CARD = (
+    "SELECT url, city, title, price, rooms, area, author_type, is_owner, "
+    "price_dropped, floor, floors_total, source, detected_at, photo_url "
+    "FROM listings WHERE %s AND price IS NOT NULL "
+    "ORDER BY detected_at DESC LIMIT %d")
+
+
+def select_rows(conn, clause, limit=20):
+    return conn.execute(SELECT_CARD % (clause, limit)).fetchall()
+
+
+def pick_lots(conn):
+    """(собственники, агенты) для витрины — по вердикту, не по is_owner.
+
+    Базы без колонки verdict — собственников показать нельзя (fail closed):
+    по is_owner в «собственники» попадали агенты (Фаза 3).
+    """
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
+    if "verdict" not in cols:
+        print("[ВИТРИНА] ВНИМАНИЕ: в базе нет колонки verdict — блоки пусты")
+        return [], []
+    return select_rows(conn, "verdict = 1"), select_rows(conn, "verdict = 2")
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default=os.environ.get("LISTINGS_DB", "listings.db"))
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"))
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     conn = sqlite3.connect("file:%s?mode=ro" % args.db, uri=True)
     try:
-        # Собственники — первые 20
-        owner_rows = conn.execute(
-            "SELECT url, city, title, price, rooms, area, author_type, is_owner, "
-            "price_dropped, floor, floors_total, source, detected_at FROM listings "
-            "WHERE is_owner=1 AND price IS NOT NULL "
-            "ORDER BY detected_at DESC LIMIT 20").fetchall()
-        
-        # Агенты — первые 20
-        agent_rows = conn.execute(
-            "SELECT url, city, title, price, rooms, area, author_type, is_owner, "
-            "price_dropped, floor, floors_total, source, detected_at FROM listings "
-            "WHERE is_owner=0 AND price IS NOT NULL "
-            "ORDER BY detected_at DESC LIMIT 20").fetchall()
+        # Собственники (verdict=1) и агенты (verdict=2) — первые 20 каждого
+        owner_rows, agent_rows = pick_lots(conn)
         
         total = conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0]
         max_detected = conn.execute("SELECT MAX(detected_at) FROM listings").fetchone()[0]

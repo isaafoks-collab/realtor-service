@@ -61,6 +61,12 @@ RULES_PATH = os.path.join(ROOT, "owner_rules.json")
 SOURCE_PRIORITY = {"cian": 0, "yandex": 1, "telegram": 2, "vk": 3}
 SOCIAL_SOURCES = ("telegram", "vk")
 
+# Единственное условие «этот лот можно показывать риэлтору» (инвариант 4
+# MASTER_PLAN). Его же используют поиск, бот, дайджест, очередь уведомлений
+# и витрина: is_owner=1 для этого недостаточен — по нему в выдачу попадали
+# агенты (Фаза 3, 01.12.2026: 1479 лотов в подборке бота).
+OWNER_SQL = "verdict = 1"
+
 # Hard-правила по полям площадки. Порядок = порядок имён в verdict_rules.
 PLATFORM_HARD_RULES = ("user_is_agent", "user_type_agent", "author_type_agent",
                        "is_by_homeowner_false", "calltracking_platform")

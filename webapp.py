@@ -25,6 +25,8 @@ from urllib.parse import parse_qs, urlparse
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
+from owner_classifier import OWNER_SQL
+
 DEFAULT_DB = os.environ.get("LISTINGS_DB", os.path.join(ROOT, "listings.db"))
 DASH = "—"
 
@@ -101,7 +103,7 @@ def balcony_label(balconies, loggias):
 def _filters(city, rooms):
     # В поиск попадают только подтверждённые собственники (verdict=1).
     # Агенты (2) и «не знаем» (-1) остаются в базе, но не в выдаче.
-    where = ["price IS NOT NULL", "verdict = 1"]
+    where = ["price IS NOT NULL", OWNER_SQL]
     params = []
     if city:
         where.append("city = ?")

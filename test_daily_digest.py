@@ -11,14 +11,19 @@ import daily_digest
 
 
 def insert_listing(conn, url, is_owner=1, price=7900000, city="Голицыно",
-                   rooms="2-комн.", area=54.0, hours_ago=1, sent_at=None):
+                   rooms="2-комн.", area=54.0, hours_ago=1, sent_at=None,
+                   verdict=None):
+    # Фаза 3: дайджест выбирает по verdict, а не по is_owner. В старых
+    # сценариях is_owner=1 означал собственника — вердикт ставим согласованно.
+    if verdict is None:
+        verdict = 1 if is_owner == 1 else 2
     now = datetime.datetime.now(datetime.timezone.utc)
     detected = (now - datetime.timedelta(hours=hours_ago)).isoformat()
     conn.execute(
         "INSERT INTO listings (url, city, title, price, rooms, area, "
-        " is_owner, first_seen, last_seen, detected_at, sent_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (url, city, "t", price, rooms, area, is_owner,
+        " is_owner, verdict, first_seen, last_seen, detected_at, sent_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (url, city, "t", price, rooms, area, is_owner, verdict,
          detected, detected, detected, sent_at))
     conn.commit()
 

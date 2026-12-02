@@ -41,36 +41,40 @@ jobs:
     env:
       SRC_HOST: ${{ secrets.VPS_IP }}
       SRC_USER: ${{ secrets.VPS_USER }}
-      SRC_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+      # Вход только по ключу (02.12.2026, задача C): VPS_SSH_KEY — приватная
+      # половина отдельной пары, публичная лежит на сервере в
+      # /root/.ssh/authorized_keys. Парольный вход не используется:
+      # все запуски по паролю падали на «Permission denied».
+      SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: "Секреты: срезаем CR/LF/пробелы по краям"
-        # GitHub Secret мог быть сохранён с завершающим переносом строки —
-        # rsync тогда ругается «hostname contains invalid characters».
-        # У пароля снимаем только края (пробелы внутри пароля не трогаем).
+      - name: "Ключ деплоя: срезаем CR/LF/пробелы по краям, проверяем ключ"
         run: |
           DEPLOY_HOST="$(printf '%s' "$SRC_HOST" | tr -d '[:space:]')"
           DEPLOY_USER="$(printf '%s' "$SRC_USER" | tr -d '[:space:]')"
-          SSHPASS="$(printf '%s' "$SRC_PASSWORD" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$SSHPASS" ]; then
-            echo "ОШИБКА: секрет VPS_IP / VPS_USER / VPS_PASSWORD пуст после нормализации"
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$SSH_KEY" ]; then
+            echo "ОШИБКА: секрет VPS_IP / VPS_USER / VPS_SSH_KEY пуст"
             exit 1
           fi
-          echo "после нормализации: хост=${#DEPLOY_HOST} симв., пользователь=${#DEPLOY_USER} симв., пароль=${#SSHPASS} симв."
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keygen -y -f ~/.ssh/deploy_key > /dev/null
+          echo "адрес: хост=${#DEPLOY_HOST} симв., пользователь=${#DEPLOY_USER} симв., ключ разбирается"
           echo "DEPLOY_HOST=$DEPLOY_HOST" >> "$GITHUB_ENV"
           echo "DEPLOY_USER=$DEPLOY_USER" >> "$GITHUB_ENV"
-          echo "SSHPASS=$SSHPASS" >> "$GITHUB_ENV"
+          echo "SSHK=ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" >> "$GITHUB_ENV"
 
       - name: Проверка входа по SSH
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST" \
+          $SSHK "$DEPLOY_USER@$DEPLOY_HOST" \
             "echo вход-ок: \$(hostname); mkdir -p /opt/realtor-service"
 
       - name: Копируем код на сервер
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq sshpass rsync
+          sudo apt-get install -y -qq rsync
           # listings.db исключён из передачи и из удаления: база живёт на VPS,
           # из репозитория она не приезжает и не стирается
           # .git НЕ исключаем: runner коммитит базу в репо с VPS,
@@ -80,8 +84,8 @@ jobs:
           # каждом деплое, с риском потери неконтрольных транзакций. Также
           # защищены: access.db (вечный доступ из бота; в репозитории пустой),
           # warm_leads.db, venv (из неё работает реалтор-runner).
-          SSHPASS="$SSHPASS" sshpass -e rsync -az --delete \
-            -e "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+          rsync -az --delete \
+            -e "$SSHK" \
             --exclude "data/" --exclude "__pycache__/" --exclude "venv/" \
             --exclude "listings_backup*" --exclude "токены.txt" \
             --exclude "listings.db" \
@@ -106,14 +110,12 @@ jobs:
           REALTOR_CHAT_ID=$REALTOR_CHAT_ID
           GITHUB_REPO_TOKEN=$GITHUB_REPO_TOKEN
           EOF
-          SSHPASS="$SSHPASS" sshpass -e rsync -az \
-            -e "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
-            /tmp/realtor.env "$DEPLOY_USER@$DEPLOY_HOST:/tmp/realtor.env"
+          rsync -az -e "$SSHK" /tmp/realtor.env "$DEPLOY_USER@$DEPLOY_HOST:/tmp/realtor.env"
           rm /tmp/realtor.env
 
       - name: Настраиваем и запускаем
         run: |
-          SSHPASS="$SSHPASS" sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST" \
+          $SSHK "$DEPLOY_USER@$DEPLOY_HOST" \
             "bash /opt/realtor-service/deploy/bootstrap-vps.sh"
 
       - name: Итог деплоя

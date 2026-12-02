@@ -75,6 +75,16 @@ class WorkflowCase(unittest.TestCase):
                      "miniapp.py", "webapp.py", "sources/**"):
             self.assertIn('"%s"' % name, text, name)
 
+    def test_deploy_logs_in_with_key_not_password(self):
+        # Задача C (02.12.2026): вход по паролю падал на «Permission denied»;
+        # деплой ходит на сервер только по ключу из секрета VPS_SSH_KEY.
+        with open(os.path.join(HERE, ".github", "workflows", "deploy-vps.yml"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("secrets.VPS_SSH_KEY", text)
+        self.assertNotIn("VPS_PASSWORD", text)
+        self.assertNotIn("sshpass", text)
+
     def test_bootstrap_installs_webapp_and_restarts_services(self):
         # Задача C (02.12.2026): деплой ставит webapp и перезапускает оба
         # сервиса — иначе процесс продолжает выполнять старый код из памяти.

@@ -1,12 +1,9 @@
 # Фаза 6/7: Mini App риэлтора на том же webapp.py, что и локальный поиск.
-# Черновик — на сервер не ставился. Установка (после покупки домена и
-# сертификата, решение мастера):
-#   cp deploy/realtor-webapp.service /etc/systemd/system/
-#   systemctl daemon-reload && systemctl enable --now realtor-webapp
+# Ставится деплоем: deploy/bootstrap-vps.sh (cp + systemctl enable/restart).
 #
 # Порт 8000 слушает только localhost: наружу смотрит nginx (черновик
 # nginx-realtor-webapp.conf.example) и терминирует HTTPS — Telegram
-# открывает Mini App только по https.
+# открывает Mini App только по https. Домен и сертификат — решение мастера.
 [Unit]
 Description=Realtor - Mini App и поиск (webapp.py)
 After=network-online.target

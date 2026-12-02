@@ -75,6 +75,19 @@ class WorkflowCase(unittest.TestCase):
                      "miniapp.py", "webapp.py", "sources/**"):
             self.assertIn('"%s"' % name, text, name)
 
+    def test_bootstrap_installs_webapp_and_restarts_services(self):
+        # Задача C (02.12.2026): деплой ставит webapp и перезапускает оба
+        # сервиса — иначе процесс продолжает выполнять старый код из памяти.
+        with open(os.path.join(HERE, "deploy", "bootstrap-vps.sh"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        for unit in ("realtor-runner", "realtor-webapp"):
+            self.assertIn("cp deploy/%s.service /etc/systemd/system/%s.service"
+                          % (unit, unit), text, unit)
+            self.assertIn("systemctl restart %s" % unit, text, unit)
+        self.assertIn("/health", text)
+        self.assertNotIn("enable --now", text)
+
 
 class DraftsCase(unittest.TestCase):
     def test_unit_and_nginx_drafts_exist(self):

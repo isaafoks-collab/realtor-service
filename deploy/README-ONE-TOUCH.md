@@ -47,9 +47,10 @@
 - unit ограничен MemoryHigh=700M / MemoryMax=850M — OOM-киллер не тронет чужое.
 - Если ловим OOM — слон уменьшит объём городов в прогоне (решение фиксируется в журнале).
 
-## Обновление до версий Фаз 2–6 (подготовлено 02.12.2026, НЕ развёрнуто)
+## Обновление до версий Фаз 2–6 (подготовлено 02.12.2026)
 
-Деплой запрещён отдельным решением мастера — ниже только подготовка.
+Деплой разрешён мастером 02.12.2026 (задача C); бэкап на сервере сделан
+(`data/listings_backup_predeploy_0212.sqlite`, restore-проверка OK).
 
 **Перед push.** `deploy-vps` срабатывает от push в `main` (список путей в
 `.github/workflows/deploy-vps.yml`). Коммиты F2–F7 задели `bot.py`,
@@ -74,20 +75,26 @@
 печатает чек-лист того, что может сделать только мастер.
 
 **Что делает сам деплой.** `bootstrap-vps.sh` применяет схему
-(`db_schema.py`: появятся `call_log`, колонки инцидентов `source_health`).
-Пересчёт вердиктов и обогащение пойдут первым же прогоном `json_to_db`
-(runner и утренний таймер). Ручных шагов с базой нет.
+(`db_schema.py`: появятся `call_log`, колонки инцидентов `source_health`),
+перезапускает `realtor-runner` (иначе процесс продолжает старый код из
+памяти) и ставит `realtor-webapp.service` — Mini App и поиск на
+127.0.0.1:8000. Если webapp не отвечает `/health`, деплой заканчивается
+ошибкой. Пересчёт вердиктов и обогащение пойдут первым же прогоном
+`json_to_db` (runner и утренний таймер). Ручных шагов с базой нет.
 
-**Mini App в Telegram** — не входит в деплой: нужен HTTPS-адрес (домен и
-сертификат — покупка за мастером). Черновики: `deploy/realtor-webapp.service`,
-`deploy/nginx-realtor-webapp.conf.example`; в `/etc/realtor/env` добавить
-`FREE_CODE`.
+**Mini App в Telegram** — наружу пока не открыт: webapp слушает только
+localhost. Нужны nginx (черновик `deploy/nginx-realtor-webapp.conf.example`)
+и HTTPS-адрес — домен и сертификат за мастером. Код доступа: `/etc/realtor/env`
+переписывается каждым деплоем, поэтому `FREE_CODE` надёжнее задать через
+`systemctl edit realtor-webapp` (drop-in с `Environment=FREE_CODE=…`).
 
 **Проверить после деплоя:**
 
-    ls -la /opt/realtor-service/listings.db*      # wal/shm на месте
-    journalctl -u realtor-runner -n 60 --no-pager # строка «verdict: проверено=…»
-    journalctl -u realtor-morning -n 60 --no-pager # «[СВОДКА] отправлено: N лотов»
+    ls -la /opt/realtor-service/listings.db*       # база на месте
+    systemctl is-active realtor-runner realtor-webapp
+    curl -s http://127.0.0.1:8000/health            # ok
+    journalctl -u realtor-runner -n 60 --no-pager   # строка «verdict: проверено=…»
+    journalctl -u realtor-morning -n 60 --no-pager  # «[СВОДКА] отправлено: N лотов»
 
 **Откат.** `git revert` коммитов F2–F7 и повторный push; база совместима
 снизу вверх (новые таблицы и колонки старому коду не мешают). Перед первым

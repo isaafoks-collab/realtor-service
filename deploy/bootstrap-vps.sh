@@ -29,12 +29,32 @@ git config --local --unset 'http.https://github.com/.extraheader' 2>/dev/null ||
 ./venv/bin/python db_schema.py
 
 # 4) Постоянная работа: сервис стартует сам и сам поднимается после сбоя
-#    (Автоперезапуск настроен в unit-файле).
+#    (Автоперезапуск настроен в unit-файле). Restart, а не только enable:
+#    уже работающий процесс иначе продолжает выполнять старый код из памяти.
 sudo cp deploy/realtor-runner.service /etc/systemd/system/realtor-runner.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now realtor-runner
+sudo systemctl enable realtor-runner
+sudo systemctl restart realtor-runner
 
+# 4б) Mini App и поиск (Фаза 6/7, задача C 02.12.2026): webapp слушает только
+#     127.0.0.1:8000. Наружу смотрит nginx (deploy/nginx-realtor-webapp.conf.example)
+#     и терминирует HTTPS — Telegram открывает Mini App только по https.
+sudo cp deploy/realtor-webapp.service /etc/systemd/system/realtor-webapp.service
+sudo systemctl daemon-reload
+sudo systemctl enable realtor-webapp
+sudo systemctl restart realtor-webapp
+
+# 5) Проверка на месте: сначала весь журнал, потом итоговый код.
 sleep 10
-sudo systemctl is-active realtor-runner
-echo "--- последние строки работы (без секретов) ---"
+set +e
+sudo systemctl is-active realtor-runner realtor-webapp
+ACTIVE=$?
+echo "--- runner: последние строки работы (без секретов) ---"
 sudo journalctl -u realtor-runner -n 40 --no-pager || true
+echo "--- webapp: последние строки ---"
+sudo journalctl -u realtor-webapp -n 15 --no-pager || true
+# Живость webapp: 200 "ok" без обращения к базе. Не 200 — деплой красный.
+./venv/bin/python -c "import urllib.request; print('webapp /health:', urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=10).read().decode())"
+HEALTH=$?
+set -e
+exit $(( ACTIVE || HEALTH ))

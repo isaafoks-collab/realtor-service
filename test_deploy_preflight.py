@@ -44,9 +44,12 @@ class PreflightRepoCase(unittest.TestCase):
 
 class SecretsScannerCase(unittest.TestCase):
     def test_detects_realistic_bot_token(self):
-        # Настоящий токен: id бота, двоеточие и ровно 35 символов.
-        token = "1234567890:AAEqG4TzX7vQw1Y2u3I4o5p6L7k8J9h0K1M"
-        self.assertEqual(len(token.split(":")[1]), 35)
+        # Настоящий формат: id бота, двоеточие и ровно 35 символов. Строку
+        # собираем на лету: в файле репозитория такой последовательности
+        # быть не должно — иначе предполётная проверка честно поднимет тревогу.
+        tail = "AAEqG4TzX7v" "Qw1Y2u3I4o5p6L7k8J9h0K1M"
+        token = "1234567890:" + tail
+        self.assertEqual(len(tail), 35)
         self.assertEqual(preflight.find_bot_tokens("токен = %s\n" % token), [token])
 
     def test_ignores_test_placeholders(self):

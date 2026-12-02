@@ -7,6 +7,7 @@ from access import grant, has_access
 from geo import REGION_CITIES
 import warm_leads
 from notify import Notifier
+from owner_classifier import OWNER_SQL
 
 ROLE = os.getenv("BOT_ROLE", "realtor")  # realtor | owners
 REALTOR_CHAT_ID = os.getenv("REALTOR_CHAT_ID")
@@ -56,9 +57,9 @@ def regions_from_db():
     try:
         conn = sqlite3.connect(DB)
         rows = conn.execute(
-            "SELECT region, COUNT(*) AS n FROM listings WHERE is_owner=1 "
+            "SELECT region, COUNT(*) AS n FROM listings WHERE %s "
             "AND region IS NOT NULL AND region != '' "
-            "GROUP BY region ORDER BY n DESC").fetchall()
+            "GROUP BY region ORDER BY n DESC" % OWNER_SQL).fetchall()
         conn.close()
         return [r[0] for r in rows if r[0]][:15]
     except Exception:
@@ -68,9 +69,10 @@ def regions_from_db():
 def cities_in_region(region):
     conn = sqlite3.connect(DB)
     rows = conn.execute(
-        "SELECT city, COUNT(*) AS n FROM listings WHERE is_owner=1 AND region=? "
+        "SELECT city, COUNT(*) AS n FROM listings WHERE %s AND region=? "
         "AND city IS NOT NULL AND city != '' AND city != ? "
-        "GROUP BY city ORDER BY n DESC LIMIT 16", (region, region)).fetchall()
+        "GROUP BY city ORDER BY n DESC LIMIT 16" % OWNER_SQL,
+        (region, region)).fetchall()
     conn.close()
     return [r[0] for r in rows]
 
@@ -113,15 +115,11 @@ def send_menu(m, text):
     bot.send_message(m.chat.id, text, reply_markup=menu_kb())
 
 
-def send_podbor(m):
-    st = state.get(m.chat.id, {})
-    if not has_access(m.from_user.id):
-        limit, hint = 3, "\n\n🔑 Полная подборка — по вечному доступу. Нажмите «🔑 Ввести код»."
-    else:
-        limit, hint = 30, ""
-    sel = ("SELECT url, city, price, rooms, area, price_dropped, floor, "
-           "COALESCE(agent_risk, 0) FROM listings "
-           "WHERE is_owner=1 AND price IS NOT NULL")
+def podbor_query(st, limit):
+    """SQL подборки -> (sql, args). Только подтверждённые собственники
+    (verdict=1): is_owner=1 пропускал агентов (Фаза 3)."""
+    sel = ("SELECT url, city, price, rooms, area, price_dropped, floor "
+           "FROM listings WHERE %s AND price IS NOT NULL" % OWNER_SQL)
     args = []
     if st.get("city"):
         sel += " AND city=?"
@@ -141,6 +139,16 @@ def send_podbor(m):
         args += [pr[0], pr[1]]
     sel += " ORDER BY last_seen DESC LIMIT ?"
     args.append(limit)
+    return sel, args
+
+
+def send_podbor(m):
+    st = state.get(m.chat.id, {})
+    if not has_access(m.from_user.id):
+        limit, hint = 3, "\n\n🔑 Полная подборка — по вечному доступу. Нажмите «🔑 Ввести код»."
+    else:
+        limit, hint = 30, ""
+    sel, args = podbor_query(st, limit)
     conn = sqlite3.connect(DB)
     rows = conn.execute(sel, args).fetchall()
     conn.close()
@@ -155,14 +163,8 @@ def send_podbor(m):
             reply_markup=after_kb)
         return
     items = []
-    for url, ct, price, rooms_, area, dropped, floor, risk in rows:
-        tags = []
-        if risk == 2:
-            tags.append("⚠ вероятный агент")
-        elif risk == 1:
-            tags.append("⚠ требует проверки")
-        else:
-            tags.append("Собственник")
+    for url, ct, price, rooms_, area, dropped, floor in rows:
+        tags = ["Собственник"]
         if dropped:
             tags.append("Цена снижена")
         fl = (" · этаж %s" % floor) if floor else ""
@@ -196,10 +198,11 @@ def parse_price(text):
 
 
 def show_tarify(m):
+    # Контакта собственника в системе нет (задача B, 02.12.2026): тариф его
+    # не обещает — иначе это недостоверная реклама.
     bot.send_message(m.chat.id,
         "💰 Тарифы:\n\n"
         "Подборки: Москва 990 ₽/мес, крупные города 690 ₽, прочие 490 ₽\n\n"
-        "Лиды: 600 ₽ за контакт или 2990 ₽/мес (не дозвонились — вернём деньги)\n\n"
         "Отчёт по объекту: 590 ₽ разово\n\n"
         "Пакет «Подготовка к сделке»: 1490 ₽",
         reply_markup=menu_kb())
@@ -211,8 +214,8 @@ def show_faq(m):
         "— Откуда данные? Из открытых объявлений ЦИАН и Яндекса, обновляем каждый день.\n"
         "— Это законно? Да: открытые объявления + согласия по 152-ФЗ.\n"
         "— Почему нет агентов? Фильтр отсеивает агентские объявления, спорные помечает.\n"
-        "— Не дозвонился по лиду? Вернём деньги.\n"
-        "— Контакты владельца? По тарифу «Лиды» или вечному доступу.",
+        "— Как связаться с собственником? В каждой карточке — ссылка на объявление, "
+        "номер смотрите на сайте размещения.",
         reply_markup=menu_kb())
 
 
@@ -381,9 +384,9 @@ def flow(m):
         if text == "Весь регион":
             st["city"] = None
         else:
-            conn = sqlite3.connect("listings.db")
+            conn = sqlite3.connect(DB)
             n_city = conn.execute(
-                "SELECT COUNT(*) FROM listings WHERE is_owner=1 AND city=?",
+                "SELECT COUNT(*) FROM listings WHERE %s AND city=?" % OWNER_SQL,
                 (text,)).fetchone()[0]
             conn.close()
             if n_city == 0:

@@ -14,6 +14,159 @@ import sqlite3
 
 LISTINGS_METRICS = ("published_at", "detected_at", "sent_at")
 
+# Контакты лота (добавлены в конвертер контактов):
+# phone — опубликованный номер (+7XXXXXXXXXX); phone_is_calltracking — 1/0,
+# если в оффере есть isCalltrackingEnabled и номер есть, иначе NULL;
+# address — структурный адрес (geo.userInput / geocoderAddress);
+# photo_url — главное фото. Пустое поле = NULL, данные не выдумываются.
+LISTINGS_CONTACTS = (
+    "phone TEXT",
+    "phone_is_calltracking INTEGER",
+    "address TEXT",
+    "photo_url TEXT",
+)
+
+# Обогащение карточки поиска (цены/дом/состояние). Заполняется
+# scripts/backfill_enrich.py; пустое значение = NULL, не выдумываем.
+LISTINGS_SEARCH = (
+    "total_area REAL",
+    "living_area REAL",
+    "kitchen_area REAL",
+    "floor_number INTEGER",
+    "floors_count INTEGER",
+    "build_year INTEGER",
+    "building_material TEXT",
+    "balconies_count INTEGER",
+    "loggias_count INTEGER",
+    "ceiling_height REAL",
+    "is_by_homeowner INTEGER",
+    "is_calltracking_enabled INTEGER",
+    "description_short TEXT",
+    "condition_notes TEXT",
+    "newbuilding_status TEXT",
+    "deal_flags TEXT",
+)
+
+# Гильотина владельца (F1): verdict=1 собственник, 2 агент/агентство,
+# -1 недостаточно данных. verdict_rules — какие правила сработали.
+LISTINGS_VERDICT = (
+    "verdict INTEGER",
+    "verdict_rules TEXT",
+)
+
+# Мультиисточники и дедуп (F2): кадастровый номер и нормализованный адрес —
+# ключи слияния; phone_source показывает, откуда взят телефон
+# (social > direct > calltracking).
+LISTINGS_MULTISOURCE = (
+    "cadastral_number TEXT",
+    "address_norm TEXT",
+    "phone_source TEXT",
+)
+
+RAW_LISTINGS_SQL = (
+    "CREATE TABLE IF NOT EXISTS raw_listings ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " source TEXT NOT NULL,"
+    " source_id TEXT NOT NULL,"
+    " city TEXT,"
+    " address TEXT,"
+    " price REAL,"
+    " rooms TEXT,"
+    " area REAL,"
+    " phone TEXT,"
+    " is_owner_hint INTEGER,"
+    " description TEXT,"
+    " url TEXT,"
+    " photos TEXT,"
+    " published_at TEXT,"
+    " raw_json TEXT,"
+    " cadastral_number TEXT,"
+    " address_norm TEXT,"
+    " phone_norm TEXT,"
+    " author_type TEXT,"
+    " agent_risk INTEGER,"
+    " is_by_homeowner INTEGER,"
+    " is_calltracking_enabled INTEGER,"
+    " phone_is_calltracking INTEGER,"
+    " fetched_at TEXT NOT NULL,"
+    " UNIQUE(source, source_id)"
+    ")"
+)
+
+LISTING_SOURCES_SQL = (
+    "CREATE TABLE IF NOT EXISTS listing_sources ("
+    " listing_id TEXT NOT NULL,"
+    " source TEXT NOT NULL,"
+    " source_id TEXT NOT NULL,"
+    " first_seen TEXT NOT NULL,"
+    " last_seen TEXT NOT NULL,"
+    " UNIQUE(source, source_id)"
+    ")"
+)
+
+RAW_LISTINGS_EXTRA = (
+    "author_type TEXT",
+    "agent_risk INTEGER",
+    "is_by_homeowner INTEGER",
+    "is_calltracking_enabled INTEGER",
+    "phone_is_calltracking INTEGER",
+)
+
+SOURCE_HEALTH_SQL = (
+    "CREATE TABLE IF NOT EXISTS source_health ("
+    " source TEXT PRIMARY KEY,"
+    " status TEXT,"
+    " last_error TEXT,"
+    " success_count INTEGER DEFAULT 0,"
+    " failure_count INTEGER DEFAULT 0,"
+    " last_success_at TEXT,"
+    " last_attempt_at TEXT,"
+    " notes TEXT"
+    ")"
+)
+
+# Инциденты источника (F2): лот-агент дошёл до выдачи собственников, мастер
+# пометил его после звонка (mark_call.py). Счётчики сбора (success/failure)
+# не трогаем: источник собрался нормально, «пал» фильтр.
+SOURCE_HEALTH_EXTRA = (
+    "incident_count INTEGER DEFAULT 0",
+    "last_incident_at TEXT",
+    "last_incident TEXT",
+)
+
+PRICE_HISTORY_SQL = (
+    "CREATE TABLE IF NOT EXISTS price_history ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " listing_id TEXT NOT NULL,"
+    " price REAL NOT NULL,"
+    " captured_at TEXT NOT NULL,"
+    " UNIQUE(listing_id, captured_at)"
+    ")"
+)
+PRICE_HISTORY_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_price_history_listing "
+    "ON price_history(listing_id)"
+)
+
+# «Первый звонок» (F6): итоги звонков риэлтора по лотам Mini App. result —
+# owner | agent | no_answer; NULL — звонок начат, итога нет. Итог «агент»
+# дополнительно вызывает mark_call (verdict=2, инцидент в source_health).
+CALL_LOG_SQL = (
+    "CREATE TABLE IF NOT EXISTS call_log ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " listing_id TEXT NOT NULL,"
+    " user_id TEXT NOT NULL,"
+    " called_at TEXT NOT NULL,"
+    " result TEXT,"
+    " result_at TEXT,"
+    " note TEXT"
+    ")"
+)
+CALL_LOG_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_call_log_listing "
+    "ON call_log(listing_id)"
+)
+
 _TABLE_SQL = (
     "CREATE TABLE IF NOT EXISTS listings ("
     " url TEXT PRIMARY KEY,"
@@ -34,7 +187,32 @@ _TABLE_SQL = (
     " region TEXT,"
     " published_at TEXT,"
     " detected_at TEXT,"
-    " sent_at TEXT"
+    " sent_at TEXT,"
+    " phone TEXT,"
+    " phone_is_calltracking INTEGER,"
+    " address TEXT,"
+    " photo_url TEXT,"
+    " total_area REAL,"
+    " living_area REAL,"
+    " kitchen_area REAL,"
+    " floor_number INTEGER,"
+    " floors_count INTEGER,"
+    " build_year INTEGER,"
+    " building_material TEXT,"
+    " balconies_count INTEGER,"
+    " loggias_count INTEGER,"
+    " ceiling_height REAL,"
+    " is_by_homeowner INTEGER,"
+    " is_calltracking_enabled INTEGER,"
+    " description_short TEXT,"
+    " condition_notes TEXT,"
+    " newbuilding_status TEXT,"
+    " deal_flags TEXT,"
+    " verdict INTEGER,"
+    " verdict_rules TEXT,"
+    " cadastral_number TEXT,"
+    " address_norm TEXT,"
+    " phone_source TEXT"
     ")"
 )
 
@@ -47,6 +225,59 @@ def ensure(conn):
     for name in LISTINGS_METRICS:
         if name not in cols:
             conn.execute("ALTER TABLE listings ADD COLUMN %s TEXT" % name)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
+    for decl in LISTINGS_CONTACTS:
+        if decl.split()[0] not in cols:
+            conn.execute("ALTER TABLE listings ADD COLUMN %s" % decl)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
+    for decl in LISTINGS_SEARCH:
+        if decl.split()[0] not in cols:
+            conn.execute("ALTER TABLE listings ADD COLUMN %s" % decl)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
+    for decl in LISTINGS_VERDICT:
+        if decl.split()[0] not in cols:
+            conn.execute("ALTER TABLE listings ADD COLUMN %s" % decl)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_listings_verdict "
+        "ON listings(verdict)")
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
+    for decl in LISTINGS_MULTISOURCE:
+        if decl.split()[0] not in cols:
+            conn.execute("ALTER TABLE listings ADD COLUMN %s" % decl)
+    conn.execute(RAW_LISTINGS_SQL)
+    raw_cols = [r[1] for r in conn.execute("PRAGMA table_info(raw_listings)")]
+    for decl in RAW_LISTINGS_EXTRA:
+        if decl.split()[0] not in raw_cols:
+            conn.execute("ALTER TABLE raw_listings ADD COLUMN %s" % decl)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_raw_listings_source "
+        "ON raw_listings(source)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_raw_listings_cadastral "
+        "ON raw_listings(cadastral_number)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_raw_listings_address "
+        "ON raw_listings(address_norm)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_raw_listings_phone "
+        "ON raw_listings(phone_norm)")
+    conn.execute(LISTING_SOURCES_SQL)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_listing_sources_listing "
+        "ON listing_sources(listing_id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_listing_sources_source "
+        "ON listing_sources(source)")
+    conn.execute(SOURCE_HEALTH_SQL)
+    health_cols = [r[1] for r in conn.execute(
+        "PRAGMA table_info(source_health)")]
+    for decl in SOURCE_HEALTH_EXTRA:
+        if decl.split()[0] not in health_cols:
+            conn.execute("ALTER TABLE source_health ADD COLUMN %s" % decl)
+    conn.execute(PRICE_HISTORY_SQL)
+    conn.execute(PRICE_HISTORY_INDEX_SQL)
+    conn.execute(CALL_LOG_SQL)
+    conn.execute(CALL_LOG_INDEX_SQL)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS notify_queue ("
         " id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -89,6 +320,23 @@ def mark_delivered(conn, ids, delivered_at):
             "UPDATE notify_queue SET delivered_at=? WHERE id=?",
             (delivered_at, qid))
     conn.commit()
+
+
+def record_incident(conn, source, text, at):
+    """Инцидент источника в source_health: +1 к счётчику, последний — в
+    last_incident. Строки источника ещё нет (его не собирал F2) — создаём."""
+    exists = conn.execute("SELECT 1 FROM source_health WHERE source=?",
+                          (source,)).fetchone()
+    if exists:
+        conn.execute(
+            "UPDATE source_health SET incident_count=incident_count+1, "
+            "last_incident_at=?, last_incident=? WHERE source=?",
+            (at, text, source))
+    else:
+        conn.execute(
+            "INSERT INTO source_health "
+            "(source, incident_count, last_incident_at, last_incident) "
+            "VALUES (?,1,?,?)", (source, at, text))
 
 
 if __name__ == "__main__":

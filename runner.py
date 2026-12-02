@@ -9,8 +9,8 @@
 
 Сбор: Яндекс (collect_cities) + ЦИАН (collect_city_html) → data/listings.json
 → json_to_db.py → конвертер заполняет detected_at/published_at (A4).
-Новые частники попадают в notify_queue (db_schema): ночью копятся до утра
-(A5), днём немедленную отправку включим в Части D.
+Новые собственники (verdict=1) попадают в notify_queue (db_schema): ночью
+копятся до утра (A5), днём немедленную отправку включим в Части D.
 
 Надёжность (H1-H3): ошибка одного города не роняет цикл, каждый выход
 в сеть под таймаутами и повторами (сам parser_*), зависший запрос не
@@ -29,6 +29,7 @@ import yaml
 
 import db_schema
 import metrics
+from owner_classifier import OWNER_SQL
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MSK = timezone(timedelta(hours=3))
@@ -121,13 +122,13 @@ def category_of(rooms):
 
 
 def queue_new_owners(db_path=DB_PATH, since_iso=None, period_kind="day"):
-    """Новые частники за цикл → notify_queue (A5). Возвращает список."""
+    """Новые собственники (verdict=1) за цикл → notify_queue (A5)."""
     conn = sqlite3.connect(db_path)
     try:
         db_schema.ensure(conn)
         rows = conn.execute(
             "SELECT url, city, rooms FROM listings "
-            "WHERE is_owner=1 AND price IS NOT NULL AND detected_at >= ?",
+            "WHERE %s AND price IS NOT NULL AND detected_at >= ?" % OWNER_SQL,
             (since_iso,)).fetchall()
         now_iso = datetime.now(timezone.utc).isoformat()
         chat_id = os.getenv("REALTOR_CHAT_ID", "")
@@ -135,7 +136,7 @@ def queue_new_owners(db_path=DB_PATH, since_iso=None, period_kind="day"):
             db_schema.queue_notice(conn, url, category_of(rooms),
                                    chat_id, now_iso)
         if rows:
-            log("[ОЧЕРЕДЬ] новых частников: %d (%s)" %
+            log("[ОЧЕРЕДЬ] новых собственников: %d (%s)" %
                 (len(rows), "ночь — копим до утра" if period_kind == "night"
                  else "день — к отправке"))
     finally:

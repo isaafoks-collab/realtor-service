@@ -2,8 +2,8 @@
 """Утренняя сводка: новые лоты-собственники → Telegram риэлтору.
 
 Правила (план plany/2026-11-10-daily-digest-telegram.md, 2 круга рыбок):
-- выборка: is_owner=1, sent_at IS NULL, price IS NOT NULL,
-  detected_at >= (UTC сейчас - 24ч);
+- выборка: verdict=1 (подтверждённый собственник), sent_at IS NULL,
+  price IS NOT NULL, detected_at >= (UTC сейчас - 24ч);
 - пустая выборка → exit 0 без сообщения (анти-спам);
 - сводка чанками <=3500 символов (лимит Telegram 4096);
 - после успешной отправки: sent_at=now_utc для url из отправленных
@@ -22,6 +22,7 @@ import time
 import requests
 
 import db_schema
+from owner_classifier import OWNER_SQL
 
 DB_PATH = os.environ.get("LISTINGS_DB", "listings.db")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
@@ -43,8 +44,8 @@ def log(msg):
 
 def select_new(conn, since_iso, limit=MAX_ITEMS):
     """(rows, total) — строки и полный счёт выборки (для лога переполнения)."""
-    where = ("WHERE is_owner=1 AND sent_at IS NULL AND price IS NOT NULL "
-             "AND detected_at >= ?")
+    where = ("WHERE %s AND sent_at IS NULL AND price IS NOT NULL "
+             "AND detected_at >= ?" % OWNER_SQL)
     total = conn.execute("SELECT COUNT(*) FROM listings %s" % where,
                          (since_iso,)).fetchone()[0]
     rows = conn.execute(

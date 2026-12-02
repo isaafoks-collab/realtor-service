@@ -1,0 +1,35 @@
+# Фаза 7: черновик nginx для Mini App (webapp.py) за HTTPS.
+# На сервер не ставился. Перед установкой:
+#   1) домен направить на 178.22.24.39 (A-запись);
+#   2) certbot --nginx -d app.example.ru  (сертификат Let's Encrypt, бесплатный);
+#   3) заменить app.example.ru на свой домен;
+#   4) nginx -t && systemctl reload nginx;
+#   5) FREE_CODE задать в /etc/realtor/env (иначе код из исходников);
+#   6) в BotFather: /newapp или меню бота -> URL https://app.example.ru/app.
+#
+# webapp.py слушает 127.0.0.1:8000 (deploy/realtor-webapp.service).
+
+server {
+    listen 80;
+    server_name app.example.ru;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name app.example.ru;
+
+    # certbot заполнит сам:
+    # ssl_certificate     /etc/letsencrypt/live/app.example.ru/fullchain.pem;
+    # ssl_certificate_key /etc/letsencrypt/live/app.example.ru/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 60s;
+        client_max_body_size 16k;
+    }
+}

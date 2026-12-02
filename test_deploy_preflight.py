@@ -1,0 +1,126 @@
+# -*- coding: utf-8 -*-
+"""Фаза 7 (подготовка деплоя): локальная предполётная проверка и черновики.
+
+Запуск: python -m unittest test_deploy_preflight -v
+"""
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+import subprocess
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "deploy"))
+
+import preflight
+
+
+class PreflightRepoCase(unittest.TestCase):
+    """Предполётная проверка на текущем репозитории — зелёная целиком."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.report = preflight.run(quick=False)
+
+    def test_no_failures_in_repo(self):
+        self.assertEqual(self.report.fails, 0)
+
+    def test_expected_tables_created_by_ensure(self):
+        import sqlite3
+        import db_schema
+        tmp = tempfile.mkdtemp(prefix="preflight_t_")
+        try:
+            conn = sqlite3.connect(os.path.join(tmp, "t.db"))
+            db_schema.ensure(conn)
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            conn.close()
+            self.assertTrue(set(preflight.EXPECTED_TABLES) <= tables)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class SecretsScannerCase(unittest.TestCase):
+    def test_detects_realistic_bot_token(self):
+        # Настоящий формат: id бота, двоеточие и ровно 35 символов. Строку
+        # собираем на лету: в файле репозитория такой последовательности
+        # быть не должно — иначе предполётная проверка честно поднимет тревогу.
+        tail = "AAEqG4TzX7v" "Qw1Y2u3I4o5p6L7k8J9h0K1M"
+        token = "1234567890:" + tail
+        self.assertEqual(len(tail), 35)
+        self.assertEqual(preflight.find_bot_tokens("токен = %s\n" % token), [token])
+
+    def test_ignores_test_placeholders(self):
+        for text in ("123456:TEST-NOT-A-REAL-TOKEN", "BOT_TOKEN=<ЗАПОЛНИТЬ>",
+                     "111AAA:secretvalue", "8 (916) 123-45-67"):
+            self.assertEqual(preflight.find_bot_tokens(text), [], text)
+
+
+class WorkflowCase(unittest.TestCase):
+    def test_required_excludes_present(self):
+        with open(os.path.join(HERE, ".github", "workflows", "deploy-vps.yml"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("--delete", text)
+        for item in preflight.REQUIRED_EXCLUDES:
+            self.assertIn('--exclude "%s"' % item, text, item)
+
+    def test_new_runtime_files_trigger_deploy(self):
+        with open(os.path.join(HERE, ".github", "workflows", "deploy-vps.yml"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        for name in ("owner_classifier.py", "owner_rules.json", "mark_call.py",
+                     "miniapp.py", "webapp.py", "sources/**"):
+            self.assertIn('"%s"' % name, text, name)
+
+    def test_bootstrap_installs_webapp_and_restarts_services(self):
+        # Задача C (02.12.2026): деплой ставит webapp и перезапускает оба
+        # сервиса — иначе процесс продолжает выполнять старый код из памяти.
+        with open(os.path.join(HERE, "deploy", "bootstrap-vps.sh"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        for unit in ("realtor-runner", "realtor-webapp"):
+            self.assertIn("cp deploy/%s.service /etc/systemd/system/%s.service"
+                          % (unit, unit), text, unit)
+            self.assertIn("systemctl restart %s" % unit, text, unit)
+        self.assertIn("/health", text)
+        self.assertNotIn("enable --now", text)
+
+
+class DraftsCase(unittest.TestCase):
+    def test_unit_and_nginx_drafts_exist(self):
+        deploy = os.path.join(HERE, "deploy")
+        for name in ("realtor-webapp.service", "nginx-realtor-webapp.conf.example"):
+            self.assertTrue(os.path.exists(os.path.join(deploy, name)), name)
+        with open(os.path.join(deploy, "realtor-webapp.service"),
+                  encoding="utf-8") as handle:
+            unit = handle.read()
+        self.assertIn("webapp.py", unit)
+        self.assertIn("/etc/realtor/env", unit)
+
+    def test_domain_vhost_proxies_to_webapp(self):
+        # Задача C (02.12.2026): сайт techspendaudit.com -> webapp на localhost;
+        # HTTPS дописывает certbot, поэтому в репозитории только HTTP-часть.
+        with open(os.path.join(HERE, "deploy", "nginx-techspendaudit.com.conf"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("server_name techspendaudit.com;", text)
+        self.assertIn("proxy_pass http://127.0.0.1:8000;", text)
+        self.assertIn("acme-challenge", text)
+        self.assertNotIn("listen 443", text)
+
+
+class CliCase(unittest.TestCase):
+    def test_main_exit_code_and_output(self):
+        proc = subprocess.run(
+            [sys.executable, os.path.join(HERE, "deploy", "preflight.py"),
+             "--quick", "--no-checklist"], cwd=HERE, capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=300)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("FAIL=0", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

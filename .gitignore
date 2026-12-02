@@ -1,4 +1,5 @@
-﻿data/
+﻿data/*
+!data/social_channels.yml
 listings_backup.db
 __pycache__/
 *.pyc
@@ -16,6 +17,8 @@ access_log.txt
 access.db
 карантин/
 listings.db*
+# локальные бэкапы базы (создаются перед миграциями)
+backups/
 
 # библиотека скиллов: новая масса не в git (локально), проектные скиллы остаются
 .opencode/skills/*

@@ -46,3 +46,80 @@
 
 - unit ограничен MemoryHigh=700M / MemoryMax=850M — OOM-киллер не тронет чужое.
 - Если ловим OOM — слон уменьшит объём городов в прогоне (решение фиксируется в журнале).
+
+## Обновление до версий Фаз 2–6 (подготовлено 02.12.2026)
+
+Деплой разрешён мастером 02.12.2026 (задача C); бэкап на сервере сделан
+(`data/listings_backup_predeploy_0212.sqlite`, restore-проверка OK).
+
+**Перед push.** `deploy-vps` срабатывает от push в `main` (список путей в
+`.github/workflows/deploy-vps.yml`). Коммиты F2–F7 задели `bot.py`,
+`db_schema.py`, `json_to_db.py`, `runner.py`, `deploy/` — первый же push
+запустит деплой на сервер.
+
+**Что изменено в самом деплое (безопасность данных на сервере):**
+- `rsync --delete` теперь не трогает `listings.db-wal` и `listings.db-shm`
+  (раньше удалял их — риск потери транзакций WAL), `access.db` (вечный
+  доступ из бота; в репозитории лежал пустой и затирал серверный),
+  `access_log.txt`, `warm_leads.db*`, `venv/`, `backups/`.
+- `access.db` убран из git (`git rm --cached`), в `.gitignore` он уже был.
+- В список триггеров добавлены файлы Фаз 2–6 (`owner_classifier.py`,
+  `owner_rules.json`, `mark_call.py`, `miniapp.py`, `webapp.py`, `sources/**`…).
+
+**Предполётная проверка (локально, без сети и сервера):**
+
+    python deploy/preflight.py
+
+Проверяет импорты, идемпотентность схемы, правила, отсутствие токенов и баз
+в git, защиту `rsync`, запуск `webapp` на пустой базе, CLI из корня — и
+печатает чек-лист того, что может сделать только мастер.
+
+**Что делает сам деплой.** `bootstrap-vps.sh` применяет схему
+(`db_schema.py`: появятся `call_log`, колонки инцидентов `source_health`),
+перезапускает `realtor-runner` (иначе процесс продолжает старый код из
+памяти) и ставит `realtor-webapp.service` — Mini App и поиск на
+127.0.0.1:8000. Если webapp не отвечает `/health`, деплой заканчивается
+ошибкой. Пересчёт вердиктов и обогащение пойдут первым же прогоном
+`json_to_db` (runner и утренний таймер). Ручных шагов с базой нет.
+
+**Mini App в Telegram** — наружу пока не открыт: webapp слушает только
+localhost. Нужны nginx (черновик `deploy/nginx-realtor-webapp.conf.example`)
+и HTTPS-адрес — домен и сертификат за мастером. Код доступа: `/etc/realtor/env`
+переписывается каждым деплоем, поэтому `FREE_CODE` надёжнее задать через
+`systemctl edit realtor-webapp` (drop-in с `Environment=FREE_CODE=…`).
+
+**Проверить после деплоя:**
+
+    ls -la /opt/realtor-service/listings.db*       # база на месте
+    systemctl is-active realtor-runner realtor-webapp
+    curl -s http://127.0.0.1:8000/health            # ok
+    journalctl -u realtor-runner -n 60 --no-pager   # строка «verdict: проверено=…»
+    journalctl -u realtor-morning -n 60 --no-pager  # «[СВОДКА] отправлено: N лотов»
+
+**Откат.** `git revert` коммитов F2–F7 и повторный push; база совместима
+снизу вверх (новые таблицы и колонки старому коду не мешают). Перед первым
+деплоем — бэкап на сервере: `python db_backup.py listings.db data/listings_backup.sqlite`.
+
+**Домен и HTTPS: techspendaudit.com.** DNS у Рег.ру (`ns1.reg.ru`). До
+02.12.2026 домен смотрел на GitHub Pages — там витрина из ветки `gh-pages`
+(её и дальше публикует `deploy/publish_vitrina.sh`). Схема адресов:
+`https://techspendaudit.com/app` — Mini App, `/` — поиск, `/api/search` — API,
+`/health` — живость. Порядок:
+
+1. A-запись домена → `178.22.24.39` (панель Рег.ру, руками); дождаться
+   `nslookup techspendaudit.com`.
+2. На сервере — сайт пока только по HTTP (так certbot проходит проверку):
+
+       apt-get install -y nginx certbot python3-certbot-nginx
+       mkdir -p /var/www/letsencrypt
+       cp /opt/realtor-service/deploy/nginx-techspendaudit.com.conf /etc/nginx/sites-available/techspendaudit.com
+       ln -sf /etc/nginx/sites-available/techspendaudit.com /etc/nginx/sites-enabled/techspendaudit.com
+       rm -f /etc/nginx/sites-enabled/default
+       nginx -t && systemctl reload nginx
+
+   Копия, не симлинк: certbot дописывает сертификат прямо в файл, и деплой
+   не должен его затирать.
+3. Сертификат (бесплатный): `certbot --nginx -d techspendaudit.com --redirect`;
+   продлевается сам (`certbot renew` по таймеру).
+4. Проверка: `curl -s https://techspendaudit.com/health` → `ok`.
+5. Кнопка меню бота → `https://techspendaudit.com/app`.

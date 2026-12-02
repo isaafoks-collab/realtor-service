@@ -67,6 +67,17 @@ def dig(d, *keys):
         d = d.get(k)
     return d
 
+def first_photo(o):
+    """Первое фото из каталога Яндекса: mainImages -> fullImages -> origImages."""
+    for key in ("mainImages", "fullImages", "origImages", "appLargeImages"):
+        values = o.get(key)
+        if isinstance(values, list):
+            for value in values:
+                if isinstance(value, str) and value.strip():
+                    url = value.strip()
+                    return "https:" + url if url.startswith("//") else url
+    return None
+
 def extract(o, city):
     oid = o.get("offerId")
     if not oid:
@@ -88,6 +99,8 @@ def extract(o, city):
         floor = int(floor)
     ftot = o.get("floorsTotal")
     addr = dig(o, "location", "address") or dig(o, "location", "street")
+    geocoder_addr = dig(o, "location", "geocoderAddress")
+    photo_url = first_photo(o)
     a = o.get("author") or {}
     cat = a.get("category")
     is_owner, risk = CAT_MAP.get(cat, (False, 0))
@@ -102,6 +115,9 @@ def extract(o, city):
         "floor": floor,
         "floors_total": ftot,
         "address": addr,
+        "photo_url": photo_url,
+        # В каталоге Яндекса только author.encryptedPhoneNumbers — не расшифровываем.
+        "phone": None,
         "description": (o.get("description") or "")[:4000],
         "is_owner": 1 if is_owner else 0,
         "agent_risk": risk,
@@ -110,7 +126,9 @@ def extract(o, city):
         "raw": {
             "offerId": oid, "price": price, "area": area,
             "roomsCount": rooms, "floorNumber": floor, "floorsCount": ftot,
-            "address": addr, "description": o.get("description"),
+            "address": addr, "geocoderAddress": geocoder_addr,
+            "photo_url": photo_url, "phone": None,
+            "description": o.get("description"),
             "creationDate": o.get("creationDate"),
             "cianUserId": None, "userType": cat,
             "origUrl": o.get("url"), "agentName": a.get("agentName"),

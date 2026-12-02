@@ -20,6 +20,17 @@ on:
       - "access.py"
       - "warm_leads.py"
       - "notify.py"
+      # Фазы 2–6: классификатор вердиктов, правила, Mini App, потребители
+      - "owner_classifier.py"
+      - "owner_rules.json"
+      - "contacts.py"
+      - "enrich.py"
+      - "mark_call.py"
+      - "miniapp.py"
+      - "webapp.py"
+      - "daily_digest.py"
+      - "vitrina_gen.py"
+      - "sources/**"
       - "requirements.txt"
       - "deploy/**"
       - ".github/workflows/deploy-vps.yml"
@@ -64,11 +75,19 @@ jobs:
           # из репозитория она не приезжает и не стирается
           # .git НЕ исключаем: runner коммитит базу в репо с VPS,
           # без .git бессмысленно репозиторий init'ить
+          # Фаза 7: --delete стирает на сервере всё, чего нет в репозитории.
+          # Файлы WAL (listings.db-wal/-shm) не исключались — их удаляло при
+          # каждом деплое, с риском потери неконтрольных транзакций. Также
+          # защищены: access.db (вечный доступ из бота; в репозитории пустой),
+          # warm_leads.db, venv (из неё работает реалтор-runner).
           SSHPASS="$SSHPASS" sshpass -e rsync -az --delete \
             -e "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
-            --exclude "data/" --exclude "__pycache__/" \
+            --exclude "data/" --exclude "__pycache__/" --exclude "venv/" \
             --exclude "listings_backup*" --exclude "токены.txt" \
             --exclude "listings.db" \
+            --exclude "listings.db-wal" --exclude "listings.db-shm" \
+            --exclude "access.db" --exclude "access_log.txt" \
+            --exclude "warm_leads.db*" --exclude "backups/" \
             --exclude "scheduler.log" --exclude "project_report.txt" \
             --exclude "*.log" \
             ./ "$DEPLOY_USER@$DEPLOY_HOST:/opt/realtor-service/"

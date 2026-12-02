@@ -185,5 +185,37 @@ class SearchCase(ConsumerCase):
         self.assertEqual(runner.OWNER_SQL, webapp.OWNER_SQL)
 
 
+def _fake_message():
+    chat = type("Chat", (), {"id": 1})()
+    return type("Message", (), {"chat": chat})()
+
+
+class TariffTextCase(unittest.TestCase):
+    """Тарифы и FAQ не обещают контакт собственника: его в системе нет
+    (задача B, 02.12.2026). Обещание было бы недостоверной рекламой."""
+
+    def _sent(self, show):
+        texts = []
+        original = bot.bot.send_message
+        bot.bot.send_message = lambda chat_id, text, **kw: texts.append(text)
+        try:
+            show(_fake_message())
+        finally:
+            bot.bot.send_message = original
+        return "\n".join(texts)
+
+    def test_tariffs_do_not_promise_owner_contact(self):
+        text = self._sent(bot.show_tarify)
+        self.assertNotIn("контакт", text.lower())
+        self.assertNotIn("Лиды", text)
+        self.assertIn("Подборки", text)
+
+    def test_faq_explains_how_to_reach_the_owner(self):
+        text = self._sent(bot.show_faq)
+        self.assertIn("ссылка на объявление", text)
+        self.assertNotIn("Контакты владельца", text)
+        self.assertNotIn("лиду", text.lower())
+
+
 if __name__ == "__main__":
     unittest.main()

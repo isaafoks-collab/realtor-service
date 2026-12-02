@@ -49,7 +49,7 @@
 | **F2** | Мультиисточники (`sources/`): ЦИАН, Яндекс, Telegram, ВК; дедуп-каскад; `raw_listings` + `listing_sources` + `source_health`; пересчёт вердикта в каждом прогоне конвейера; `mark_call.py`; текстовые правила агента | done (ВК — `blocked:needs_token`) |
 | **F3** | Потребители вердикта: бот, дайджест, очередь уведомлений, витрина, поиск — только `verdict=1`. Состав выбран исполнителем (мастер не задавал); кросс-ревью — тем же исполнителем | done |
 | **F4** | Поиск/контент: контакты, enrich, price_history, webapp — сделаны до F-фаз; привязка: enrich идёт самим прогоном `json_to_db`, `last_seen` у ЦИАН | done |
-| **F6** | Mini App, «Первый звонок», access-коды | pending |
+| **F6** | Mini App на `webapp.py` (`miniapp.py`): доступ по коду `FREE_CODE` или подписи Telegram `initData`; «Первый звонок» — итог owner/agent/no_answer в `call_log`, «агент» вызывает `mark_call`; только `verdict=1` | done (внутри Telegram требует HTTPS — решение мастера, F7) |
 | **F7** | Деплой | pending |
 | **F9** | Приёмка | pending |
 

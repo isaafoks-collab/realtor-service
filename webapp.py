@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlparse
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
+import db_schema
 from owner_classifier import OWNER_SQL
 
 DEFAULT_DB = os.environ.get("LISTINGS_DB", os.path.join(ROOT, "listings.db"))
@@ -446,15 +447,28 @@ def render_page(db_path, params):
 
 class Handler(BaseHTTPRequestHandler):
     db_path = DEFAULT_DB
+    _app = None
+
+    @property
+    def app(self):
+        """Mini App (miniapp.App) — тот же процесс и порт, что и поиск.
+        Создаётся лениво и один раз на базу."""
+        if Handler._app is None or Handler._app.db_path != self.db_path:
+            import miniapp
+            Handler._app = miniapp.App(self.db_path)
+        return Handler._app
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[web] %s - %s\n" % (self.address_string(), fmt % args))
 
-    def _send(self, status, body, content_type):
+    def _send(self, status, body, content_type, cookie=None):
         payload = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type + "; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+            self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(payload)
 
@@ -466,10 +480,38 @@ class Handler(BaseHTTPRequestHandler):
                 self._healthz()
             elif parsed.path == "/api/search":
                 self._api_search(params)
+            elif parsed.path == "/app":
+                import miniapp
+                self._send(200, miniapp.PAGE, "text/html")
+            elif parsed.path.startswith("/api/app/"):
+                status, body = self.app.handle_get(
+                    parsed.path[len("/api/app/"):], parse_qs(parsed.query),
+                    self.headers.get("Cookie"))
+                self._send(status, json.dumps(body, ensure_ascii=False),
+                           "application/json")
             elif parsed.path in ("/", "/index.html"):
                 self._send(200, render_page(self.db_path, params), "text/html")
             else:
                 self._send(404, "не найдено", "text/plain")
+        except Exception as error:  # noqa: BLE001 - отдаём ошибку, а не молчим
+            self._send(500, "ошибка: %s" % error, "text/plain")
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        if not parsed.path.startswith("/api/app/"):
+            self._send(404, "не найдено", "text/plain")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if 0 < length <= 4096 else b""
+            payload = json.loads(raw.decode("utf-8") or "{}")
+            if not isinstance(payload, dict):
+                payload = {}
+            status, body, cookie = self.app.handle_post(
+                parsed.path[len("/api/app/"):], payload,
+                self.headers.get("Cookie"), self.client_address[0])
+            self._send(status, json.dumps(body, ensure_ascii=False),
+                       "application/json", cookie)
         except Exception as error:  # noqa: BLE001 - отдаём ошибку, а не молчим
             self._send(500, "ошибка: %s" % error, "text/plain")
 
@@ -518,10 +560,18 @@ def main(argv=None):
     if not os.path.exists(args.db):
         print("[ОШИБКА] база не найдена: %s" % args.db)
         return 1
+    # Схема актуальна до первого запроса (call_log для «Первого звонка»).
+    conn = sqlite3.connect(args.db, timeout=30)
+    try:
+        db_schema.ensure(conn)
+    finally:
+        conn.close()
     Handler.db_path = args.db
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print("Поиск: http://%s:%d/  (API: /api/search, база: %s)" %
           (args.host, args.port, os.path.abspath(args.db)))
+    print("Mini App: http://%s:%d/app  (код доступа: FREE_CODE)" %
+          (args.host, args.port))
     try:
         server.serve_forever()
     except KeyboardInterrupt:

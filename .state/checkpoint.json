@@ -1,10 +1,10 @@
 {
   "project": "realtor-service",
-  "updated_at": "2026-12-02T00:25:00+03:00",
-  "phase": "F4",
+  "updated_at": "2026-12-02T06:40:00+03:00",
+  "phase": "F6",
   "status": "done",
-  "last_commit": "F4: enrich in daily pipeline, cian last_seen (см. git log)",
-  "last_commit_note": "9508793 — F3; текущий коммит — F4",
+  "last_commit": "F6: Mini App on webapp, first call, access codes (см. git log)",
+  "last_commit_note": "78105ac — F4; текущий коммит — F6",
   "phases": {
     "F0": {
       "status": "done",
@@ -27,9 +27,9 @@
       "notes": "closed 02.12.2026. Enrich (ENRICH_COLUMNS, 16 колонок) встроен в UPSERT json_to_db: пустое не затирает известное (COALESCE). До фазы обогащение шло только ручным backfill: из 1432 строк после 30.11 все без площади, 1410 без описания. TASK.md п.1 закрыт: parser_cian ставит last_seen в момент сбора, json_to_db его не обнуляет. Прогон на копии реальной базы: вердикты совпали до лота. MASTER_PLAN, README обновлены"
     },
     "F6": {
-      "status": "pending",
+      "status": "done",
       "owner": "Z",
-      "notes": "Mini App, «Первый звонок», access-коды"
+      "notes": "closed 02.12.2026. miniapp.py на webapp.py (тот же процесс и порт): /app, доступ по коду FREE_CODE или подписи Telegram initData (вечный доступ через access.grant), троттлинг неверных кодов. «Первый звонок»: call_log, итог owner/agent/no_answer; «агент» вызывает mark_call (verdict=2, инцидент в source_health, лот исчезает у всех). Выдача только verdict=1. 16 тестов на настоящем HTTP-сервере, скрипт страницы проверен в Node. Находка: у 0 из 3378 видимых собственников нет телефона (Яндекс шифрует номера), поэтому итог звонка отмечается на любой карточке"
     },
     "F7": {
       "status": "pending",
@@ -58,28 +58,25 @@
       "priced_owner": 51
     },
     "live_db": {
-      "checked_at": "2026-12-01T23:12:01+03:00",
-      "rows": 23536,
+      "checked_at": "2026-12-02T06:15:00+03:00",
+      "rows": 23682,
       "verdict_all": {
-        "1_owner": 3689,
-        "2_agent": 17588,
-        "-1_unknown": 2259,
+        "1_owner": 3696,
+        "2_agent": 17748,
+        "-1_unknown": 2238,
         "null": 0
       },
       "verdict_odintsovo": {
-        "total": 391,
+        "total": 392,
         "1_owner": 59,
-        "2_agent": 250,
-        "-1_unknown": 82,
+        "2_agent": 252,
+        "-1_unknown": 81,
         "null": 0
       },
-      "search_visible_all": 3370,
+      "search_visible_all": 3378,
       "search_visible_odintsovo": 52,
-      "raw_listings": 49,
-      "listing_sources": 49,
-      "source_health": 3,
       "journal_mode": "wal",
-      "note": "база живая: планировщик каждые 6 ч (parser_cian -> parser_yandex -> json_to_db); в 22:31 цикл добавил строки, поэтому 23536, а не 22561 из прошлого чекпоинта"
+      "note": "ночной цикл 02.12 05:19 на новом json_to_db: enrich применился, last_seen ЦИАН проставлен у 1433 лотов"
     },
     "incident_odintsovo_10": {
       "lots": 10,
@@ -260,10 +257,11 @@
       }
     },
     "tests": {
-      "total": 222,
+      "total": 238,
       "verdict_consumers": 12,
       "mark_call": 9,
       "verdict_recompute": 15,
+      "miniapp": 16,
       "status": "OK",
       "command": "python -m unittest discover -p \"test_*.py\" < /dev/null"
     },
@@ -400,6 +398,18 @@
         "rules_text_refined": 1396
       },
       "live_db_touched": false
+    },
+    "f6_miniapp": {
+      "visible_owners_with_phone": 0,
+      "visible_owners": 3378,
+      "by_source": {
+        "yandex": 3370,
+        "cian": 8
+      },
+      "odintsovo_visible": 52,
+      "call_log_rows_live": 0,
+      "node_page_check": "OK",
+      "browser_check": "not_done"
     }
   },
   "backup": {
@@ -442,6 +452,7 @@
     "most/ — другой проект, не трогать и не коммитить",
     "запись в most/resheniya.md не делалась: промпт запрещал трогать most/ — решение ждёт записи мастером",
     "closed 01.12.2026",
+    "closed 02.12.2026",
     "closed 02.12.2026"
   ]
 }

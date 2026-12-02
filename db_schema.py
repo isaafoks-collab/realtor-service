@@ -148,6 +148,25 @@ PRICE_HISTORY_INDEX_SQL = (
     "ON price_history(listing_id)"
 )
 
+# «Первый звонок» (F6): итоги звонков риэлтора по лотам Mini App. result —
+# owner | agent | no_answer; NULL — звонок начат, итога нет. Итог «агент»
+# дополнительно вызывает mark_call (verdict=2, инцидент в source_health).
+CALL_LOG_SQL = (
+    "CREATE TABLE IF NOT EXISTS call_log ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " listing_id TEXT NOT NULL,"
+    " user_id TEXT NOT NULL,"
+    " called_at TEXT NOT NULL,"
+    " result TEXT,"
+    " result_at TEXT,"
+    " note TEXT"
+    ")"
+)
+CALL_LOG_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_call_log_listing "
+    "ON call_log(listing_id)"
+)
+
 _TABLE_SQL = (
     "CREATE TABLE IF NOT EXISTS listings ("
     " url TEXT PRIMARY KEY,"
@@ -257,6 +276,8 @@ def ensure(conn):
             conn.execute("ALTER TABLE source_health ADD COLUMN %s" % decl)
     conn.execute(PRICE_HISTORY_SQL)
     conn.execute(PRICE_HISTORY_INDEX_SQL)
+    conn.execute(CALL_LOG_SQL)
+    conn.execute(CALL_LOG_INDEX_SQL)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS notify_queue ("
         " id INTEGER PRIMARY KEY AUTOINCREMENT,"

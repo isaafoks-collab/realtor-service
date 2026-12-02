@@ -99,3 +99,27 @@ localhost. Нужны nginx (черновик `deploy/nginx-realtor-webapp.conf.
 **Откат.** `git revert` коммитов F2–F7 и повторный push; база совместима
 снизу вверх (новые таблицы и колонки старому коду не мешают). Перед первым
 деплоем — бэкап на сервере: `python db_backup.py listings.db data/listings_backup.sqlite`.
+
+**Домен и HTTPS: techspendaudit.com.** DNS у Рег.ру (`ns1.reg.ru`). До
+02.12.2026 домен смотрел на GitHub Pages — там витрина из ветки `gh-pages`
+(её и дальше публикует `deploy/publish_vitrina.sh`). Схема адресов:
+`https://techspendaudit.com/app` — Mini App, `/` — поиск, `/api/search` — API,
+`/health` — живость. Порядок:
+
+1. A-запись домена → `178.22.24.39` (панель Рег.ру, руками); дождаться
+   `nslookup techspendaudit.com`.
+2. На сервере — сайт пока только по HTTP (так certbot проходит проверку):
+
+       apt-get install -y nginx certbot python3-certbot-nginx
+       mkdir -p /var/www/letsencrypt
+       cp /opt/realtor-service/deploy/nginx-techspendaudit.com.conf /etc/nginx/sites-available/techspendaudit.com
+       ln -sf /etc/nginx/sites-available/techspendaudit.com /etc/nginx/sites-enabled/techspendaudit.com
+       rm -f /etc/nginx/sites-enabled/default
+       nginx -t && systemctl reload nginx
+
+   Копия, не симлинк: certbot дописывает сертификат прямо в файл, и деплой
+   не должен его затирать.
+3. Сертификат (бесплатный): `certbot --nginx -d techspendaudit.com --redirect`;
+   продлевается сам (`certbot renew` по таймеру).
+4. Проверка: `curl -s https://techspendaudit.com/health` → `ok`.
+5. Кнопка меню бота → `https://techspendaudit.com/app`.

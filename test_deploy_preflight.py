@@ -100,6 +100,17 @@ class DraftsCase(unittest.TestCase):
         self.assertIn("webapp.py", unit)
         self.assertIn("/etc/realtor/env", unit)
 
+    def test_domain_vhost_proxies_to_webapp(self):
+        # Задача C (02.12.2026): сайт techspendaudit.com -> webapp на localhost;
+        # HTTPS дописывает certbot, поэтому в репозитории только HTTP-часть.
+        with open(os.path.join(HERE, "deploy", "nginx-techspendaudit.com.conf"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("server_name techspendaudit.com;", text)
+        self.assertIn("proxy_pass http://127.0.0.1:8000;", text)
+        self.assertIn("acme-challenge", text)
+        self.assertNotIn("listen 443", text)
+
 
 class CliCase(unittest.TestCase):
     def test_main_exit_code_and_output(self):

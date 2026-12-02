@@ -5,10 +5,13 @@ set -euo pipefail
 cd /opt/realtor-service
 
 # 1) Секреты приходят файлом /tmp/realtor.env (передаёт deploy-vps.yml).
-#    Значения никогда не печатаются.
-sudo mkdir -p /etc/realtor
-sudo mv /tmp/realtor.env /etc/realtor/env
-sudo chmod 600 /etc/realtor/env
+#    Значения никогда не печатаются. Ручной запуск без этого файла секреты
+#    на сервере не трогает — там уже лежит /etc/realtor/env.
+if [ -f /tmp/realtor.env ]; then
+  sudo mkdir -p /etc/realtor
+  sudo mv /tmp/realtor.env /etc/realtor/env
+  sudo chmod 600 /etc/realtor/env
+fi
 
 # 2) Изолированное окружение и зависимости.
 sudo apt-get update -qq || true

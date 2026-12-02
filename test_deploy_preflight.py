@@ -87,6 +87,8 @@ class WorkflowCase(unittest.TestCase):
             self.assertIn("systemctl restart %s" % unit, text, unit)
         self.assertIn("/health", text)
         self.assertNotIn("enable --now", text)
+        # Ручной запуск без файла секретов их не трогает.
+        self.assertIn("[ -f /tmp/realtor.env ]", text)
 
 
 class DraftsCase(unittest.TestCase):

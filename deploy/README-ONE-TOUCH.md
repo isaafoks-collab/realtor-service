@@ -123,3 +123,10 @@ localhost. Нужны nginx (черновик `deploy/nginx-realtor-webapp.conf.
    продлевается сам (`certbot renew` по таймеру).
 4. Проверка: `curl -s https://techspendaudit.com/health` → `ok`.
 5. Кнопка меню бота → `https://techspendaudit.com/app`.
+
+**Если workflow недоступен** (отключён или секреты входа не работают) — тот же
+код выкладывается с ноутбука по ключу: только отслеживаемые файлы, без
+удаления; база, `venv/`, `data/` и секреты на сервере не трогаются.
+
+    git archive --format=tar HEAD | ssh root@178.22.24.39 'tar -xf - -C /opt/realtor-service'
+    ssh root@178.22.24.39 'bash /opt/realtor-service/deploy/bootstrap-vps.sh'

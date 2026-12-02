@@ -13,6 +13,11 @@ social > direct > calltracking; телефон соцпоста затирает
 По умолчанию CLI работает в dry-run: копирует базу во временный файл,
 прогоняет всё на копии и печатает отчёт. Запись в живую базу — только
 с флагом --apply (после подтверждения владельца).
+
+Запуск из корня репозитория:
+    python sources/dedup.py --city Одинцово --sources cian,yandex,telegram,vk
+    python sources/dedup.py --sources cian,yandex,telegram --telegram-fixture \\
+        fixtures/telegram_real_posts.json --apply
 """
 import argparse
 import json
@@ -25,13 +30,18 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from urllib.parse import quote
 
+# Корень репозитория — в sys.path до импортов проекта: иначе
+# «python sources/dedup.py» из корня не находит db_schema (sys.path[0] — sources/).
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
 import db_schema
 import owner_classifier
 from geo import normalize as normalize_city
 from sources import cian, telegram, vk, yandex
 from sources.base import RawListing, SourceBlocked, SourceError
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DB = os.path.join(ROOT, "listings.db")
 DEFAULT_CITY = "Одинцово"
 SOURCE_PRIORITY = owner_classifier.SOURCE_PRIORITY

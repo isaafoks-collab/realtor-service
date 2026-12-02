@@ -1,10 +1,10 @@
 {
   "project": "realtor-service",
-  "updated_at": "2026-12-02T06:40:00+03:00",
-  "phase": "F6",
-  "status": "done",
-  "last_commit": "F6: Mini App on webapp, first call, access codes (см. git log)",
-  "last_commit_note": "78105ac — F4; текущий коммит — F6",
+  "updated_at": "2026-12-02T07:10:00+03:00",
+  "phase": "F7",
+  "status": "blocked",
+  "last_commit": "F7 prep: safe rsync, preflight, drafts (no deploy) (см. git log)",
+  "last_commit_note": "cece1f2 — F6; текущий коммит — подготовка F7, деплой заблокирован",
   "phases": {
     "F0": {
       "status": "done",
@@ -32,8 +32,8 @@
       "notes": "closed 02.12.2026. miniapp.py на webapp.py (тот же процесс и порт): /app, доступ по коду FREE_CODE или подписи Telegram initData (вечный доступ через access.grant), троттлинг неверных кодов. «Первый звонок»: call_log, итог owner/agent/no_answer; «агент» вызывает mark_call (verdict=2, инцидент в source_health, лот исчезает у всех). Выдача только verdict=1. 16 тестов на настоящем HTTP-сервере, скрипт страницы проверен в Node. Находка: у 0 из 3378 видимых собственников нет телефона (Яндекс шифрует номера), поэтому итог звонка отмечается на любой карточке"
     },
     "F7": {
-      "status": "pending",
-      "notes": "деплой; проверить t.me с 178.22.24.39 и выбрать прямой t.me или RSS-прокси (TASK.md п.4)"
+      "status": "blocked",
+      "notes": "blocked 02.12.2026: деплой запрещён условием витка, на сервер не ходил. Подготовка: deploy-vps.yml — rsync --delete больше не трогает listings.db-wal/-shm, access.db, access_log.txt, warm_leads.db*, venv/, backups/; триггеры дополнены файлами Фаз 2–6; access.db убран из git. deploy/preflight.py — локальная предполётная проверка (FAIL=0) + чек-лист мастера из 10 пунктов; черновики realtor-webapp.service и nginx; README-ONE-TOUCH обновлён. Исправлен запуск sources/dedup.py из корня. ВК: blocked:needs_token. t.me с ноутбука недоступен, RSS-прокси 200"
     },
     "F9": {
       "status": "pending",
@@ -257,11 +257,12 @@
       }
     },
     "tests": {
-      "total": 238,
+      "total": 246,
       "verdict_consumers": 12,
       "mark_call": 9,
       "verdict_recompute": 15,
       "miniapp": 16,
+      "deploy_preflight": 8,
       "status": "OK",
       "command": "python -m unittest discover -p \"test_*.py\" < /dev/null"
     },
@@ -410,6 +411,17 @@
       "call_log_rows_live": 0,
       "node_page_check": "OK",
       "browser_check": "not_done"
+    },
+    "f7_prep": {
+      "deployed": false,
+      "pushed": false,
+      "server_touched": false,
+      "vk": "blocked:needs_token",
+      "tme_from_laptop": "timeout 12s (HTTP 000) at 2026-12-02 06:50",
+      "rss_proxy": "HTTP 200 in 3.5s",
+      "preflight": "FAIL=0 WARN=0",
+      "f2_sources_scheduled": false,
+      "next_push_triggers_deploy": true
     }
   },
   "backup": {
@@ -453,6 +465,7 @@
     "запись в most/resheniya.md не делалась: промпт запрещал трогать most/ — решение ждёт записи мастером",
     "closed 01.12.2026",
     "closed 02.12.2026",
-    "closed 02.12.2026"
+    "closed 02.12.2026",
+    "blocked 02.12.2026: деплой запрещён условием витка, на сервер не ходил"
   ]
 }

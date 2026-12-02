@@ -46,3 +46,49 @@
 
 - unit ограничен MemoryHigh=700M / MemoryMax=850M — OOM-киллер не тронет чужое.
 - Если ловим OOM — слон уменьшит объём городов в прогоне (решение фиксируется в журнале).
+
+## Обновление до версий Фаз 2–6 (подготовлено 02.12.2026, НЕ развёрнуто)
+
+Деплой запрещён отдельным решением мастера — ниже только подготовка.
+
+**Перед push.** `deploy-vps` срабатывает от push в `main` (список путей в
+`.github/workflows/deploy-vps.yml`). Коммиты F2–F7 задели `bot.py`,
+`db_schema.py`, `json_to_db.py`, `runner.py`, `deploy/` — первый же push
+запустит деплой на сервер.
+
+**Что изменено в самом деплое (безопасность данных на сервере):**
+- `rsync --delete` теперь не трогает `listings.db-wal` и `listings.db-shm`
+  (раньше удалял их — риск потери транзакций WAL), `access.db` (вечный
+  доступ из бота; в репозитории лежал пустой и затирал серверный),
+  `access_log.txt`, `warm_leads.db*`, `venv/`, `backups/`.
+- `access.db` убран из git (`git rm --cached`), в `.gitignore` он уже был.
+- В список триггеров добавлены файлы Фаз 2–6 (`owner_classifier.py`,
+  `owner_rules.json`, `mark_call.py`, `miniapp.py`, `webapp.py`, `sources/**`…).
+
+**Предполётная проверка (локально, без сети и сервера):**
+
+    python deploy/preflight.py
+
+Проверяет импорты, идемпотентность схемы, правила, отсутствие токенов и баз
+в git, защиту `rsync`, запуск `webapp` на пустой базе, CLI из корня — и
+печатает чек-лист того, что может сделать только мастер.
+
+**Что делает сам деплой.** `bootstrap-vps.sh` применяет схему
+(`db_schema.py`: появятся `call_log`, колонки инцидентов `source_health`).
+Пересчёт вердиктов и обогащение пойдут первым же прогоном `json_to_db`
+(runner и утренний таймер). Ручных шагов с базой нет.
+
+**Mini App в Telegram** — не входит в деплой: нужен HTTPS-адрес (домен и
+сертификат — покупка за мастером). Черновики: `deploy/realtor-webapp.service`,
+`deploy/nginx-realtor-webapp.conf.example`; в `/etc/realtor/env` добавить
+`FREE_CODE`.
+
+**Проверить после деплоя:**
+
+    ls -la /opt/realtor-service/listings.db*      # wal/shm на месте
+    journalctl -u realtor-runner -n 60 --no-pager # строка «verdict: проверено=…»
+    journalctl -u realtor-morning -n 60 --no-pager # «[СВОДКА] отправлено: N лотов»
+
+**Откат.** `git revert` коммитов F2–F7 и повторный push; база совместима
+снизу вверх (новые таблицы и колонки старому коду не мешают). Перед первым
+деплоем — бэкап на сервере: `python db_backup.py listings.db data/listings_backup.sqlite`.

@@ -409,6 +409,18 @@ class TestHttp(unittest.TestCase):
         finally:
             webapp.Handler.db_path = original
 
+    def test_health_liveness(self):
+        # /health — живость процесса: 200 "ok" даже без базы (в отличие от /healthz)
+        original = webapp.Handler.db_path
+        webapp.Handler.db_path = os.path.join(self.tmp, "absent.db")
+        try:
+            url = "http://127.0.0.1:%d/health" % self.port
+            with urllib.request.urlopen(url, timeout=10) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.read().decode("utf-8"), "ok")
+        finally:
+            webapp.Handler.db_path = original
+
     def test_page(self):
         city = urllib.parse.quote("Одинцово")
         url = "http://127.0.0.1:%d/?city=%s" % (self.port, city)

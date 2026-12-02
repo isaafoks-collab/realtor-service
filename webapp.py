@@ -478,6 +478,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parsed.path == "/healthz":
                 self._healthz()
+            elif parsed.path == "/health":
+                # живость процесса: 200 "ok" без обращения к базе — для внешних
+                # проверок, которые стучатся в /health (не /healthz)
+                self._send(200, "ok", "text/plain")
             elif parsed.path == "/api/search":
                 self._api_search(params)
             elif parsed.path == "/app":

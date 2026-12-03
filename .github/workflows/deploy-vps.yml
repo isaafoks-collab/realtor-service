@@ -8,6 +8,7 @@ on:
       - "runner.py"
       - "parser_cian.py"
       - "parser_yandex.py"
+      - "jsonstore.py"
       - "json_to_db.py"
       - "owner_check.py"
       - "httpclient.py"

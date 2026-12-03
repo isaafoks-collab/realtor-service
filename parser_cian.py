@@ -5,6 +5,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from httpclient import fetch_with_backoff, pause, session
 from cities import cities_to_collect
+import jsonstore
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
@@ -231,7 +232,8 @@ def main():
     store_path = os.path.join("data", "listings.json")
     if os.path.exists(store_path):
         try:
-            prev = json.load(open(store_path, encoding="utf-8"))
+            # битый файл не теряет данные Яндекса: целые записи спасаются
+            prev = jsonstore.load_store(store_path, print)
             if "listings" not in prev:
                 prev = {"listings": prev}
             kept = 0
@@ -246,9 +248,9 @@ def main():
         except Exception as e:
             print("[WARN] слияние не удалось: %s" % e)
     os.makedirs("data", exist_ok=True)
-    with open(os.path.join("data", "listings.json"), "w", encoding="utf-8") as f:
-        json.dump({"listings": listings, "owners": list(owners.keys())}, f, ensure_ascii=False, indent=1)
-    print("Сохранено: " + os.path.abspath(os.path.join("data", "listings.json")))
+    jsonstore.dump_atomic(store_path, {"listings": listings, "owners": list(owners.keys())},
+                          indent=1)
+    print("Сохранено: " + os.path.abspath(store_path))
 
 if __name__ == "__main__":
     main()

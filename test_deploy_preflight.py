@@ -72,7 +72,8 @@ class WorkflowCase(unittest.TestCase):
                   encoding="utf-8") as handle:
             text = handle.read()
         for name in ("owner_classifier.py", "owner_rules.json", "mark_call.py",
-                     "miniapp.py", "webapp.py", "lead_link.py", "sources/**"):
+                     "miniapp.py", "webapp.py", "lead_link.py", "jsonstore.py",
+                     "sources/**"):
             self.assertIn('"%s"' % name, text, name)
 
     def test_deploy_logs_in_with_key_not_password(self):

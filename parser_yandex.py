@@ -4,6 +4,7 @@ import json, re, time, random, sys
 from datetime import datetime, timezone
 from httpclient import fetch_with_backoff, pause, session as make_session
 from cities import cities_to_collect
+import jsonstore
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
@@ -201,7 +202,7 @@ def collect_cities(targets, data, log=print):
 
 
 def main():
-    data = json.load(open("data/listings.json", encoding="utf-8"))
+    data = jsonstore.load_store("data/listings.json", print)
     if "listings" not in data:
         data = {"listings": data}
 
@@ -215,8 +216,7 @@ def main():
                 targets.append(c)
 
     total, owners, blocked = collect_cities(targets, data)
-    json.dump(data, open("data/listings.json", "w", encoding="utf-8"),
-              ensure_ascii=False)
+    jsonstore.dump_atomic("data/listings.json", data)
     print("ИТОГ: объектов=%d, частников=%d, всего в хранилище=%d" %
           (total, owners, len(data["listings"])))
     if blocked:

@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 import yaml
 
 import db_schema
+import jsonstore
 import metrics
 from owner_classifier import OWNER_SQL
 
@@ -213,7 +214,8 @@ def run_cycle(cfg, root):
     data_path = os.path.join(root, "data", "listings.json")
     data = {"listings": {}, "owners": []}
     if os.path.exists(data_path):
-        raw = json.load(open(data_path, encoding="utf-8"))
+        # битый файл (запись оборвана) не роняет цикл — см. jsonstore
+        raw = jsonstore.load_store(data_path, log)
         if "listings" in raw:
             data = {"listings": raw["listings"], "owners": raw.get("owners", [])}
     seen = set(data["listings"])
@@ -235,8 +237,8 @@ def run_cycle(cfg, root):
 
     collect(cities, data, root, seen)
     os.makedirs(os.path.dirname(data_path), exist_ok=True)
-    json.dump({"listings": data["listings"], "owners": data["owners"]},
-              open(data_path, "w", encoding="utf-8"), ensure_ascii=False)
+    jsonstore.dump_atomic(data_path, {"listings": data["listings"],
+                                      "owners": data["owners"]})
     if run_convert(root):
         queue_new_owners(DB_PATH, since_iso=start_iso, period_kind=plan["kind"])
 
@@ -274,8 +276,7 @@ def runner_set_last(root, state):
     path = _state_path(root)
     _STATE_CACHE[path] = dict(state)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    json.dump(state, open(path, "w", encoding="utf-8"), ensure_ascii=False,
-              indent=1)
+    jsonstore.dump_atomic(path, state, indent=1)
 
 
 def summary_metrics():

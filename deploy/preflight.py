@@ -37,13 +37,13 @@ if ROOT not in sys.path:
 
 RUNTIME_MODULES = (
     "db_schema", "contacts", "enrich", "geo", "owner_classifier", "mark_call",
-    "json_to_db", "webapp", "miniapp", "daily_digest", "runner", "vitrina_gen",
-    "access", "warm_leads", "lead_link", "sources", "sources.base", "sources.dedup",
-    "sources.cian", "sources.yandex", "sources.telegram", "sources.vk",
-    "sources.social",
+    "jsonstore", "json_to_db", "webapp", "miniapp", "daily_digest", "runner",
+    "vitrina_gen", "access", "warm_leads", "lead_link", "sources", "sources.base",
+    "sources.dedup", "sources.cian", "sources.yandex", "sources.telegram",
+    "sources.vk", "sources.social",
 )
 NIGHT_CYCLE_FILES = ("json_to_db.py", "parser_cian.py", "parser_yandex.py",
-                     "owner_classifier.py", "db_schema.py")
+                     "jsonstore.py", "owner_classifier.py", "db_schema.py")
 EXPECTED_TABLES = ("listings", "notify_queue", "raw_listings", "listing_sources",
                    "source_health", "price_history", "call_log",
                    "contact_view_log")

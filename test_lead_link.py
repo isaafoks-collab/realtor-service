@@ -39,6 +39,9 @@ class Base(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="lead_link_")
         cls.listings = os.path.join(cls.tmp, "listings.db")
         cls.leads = os.path.join(cls.tmp, "warm_leads.db")
+        # журнал запросов заявок — тоже во временную папку
+        cls.old_request_log = warm_leads.REQUEST_LOG_PATH
+        warm_leads.REQUEST_LOG_PATH = os.path.join(cls.tmp, "leads_requests.txt")
         conn = sqlite3.connect(cls.listings)
         db_schema.ensure(conn)
         for url, city, rooms, area, price, verdict in cls.LOTS:
@@ -52,6 +55,7 @@ class Base(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        warm_leads.REQUEST_LOG_PATH = cls.old_request_log
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def conn(self):
@@ -135,26 +139,36 @@ class OnConnectionTest(Base):
         self.save(702, CIAN % 333, phone=None)       # без телефона
         self.save(703, CIAN % 444, status="agent")   # «агент» — контакт выключен
         newer = self.save(704, CIAN % 111)           # две заявки на один лот
-        conn = self.conn()
-        got = lead_link.on_connection(conn, self.leads, [CIAN % 111, CIAN % 333,
-                                                         CIAN % 444, CIAN % 555])
-        self.assertEqual(got, {CIAN % 111: {"lead_id": newer, "phone": "+79161234567",
-                                            "status": "new"}})
-        # база отсоединена — повторный вызов работает
-        self.assertEqual(lead_link.on_connection(conn, self.leads, [CIAN % 111]), got)
+        info = {"lead_id": newer, "phone": "+79161234567", "status": "new"}
+        self.assertEqual(lead_link.linked_leads(self.leads), {CIAN % 111: info})
+        self.assertEqual(lead_link.on_connection(
+            self.leads, [CIAN % 111, CIAN % 333, CIAN % 444, CIAN % 555]),
+            {CIAN % 111: info})
+        self.assertEqual(lead_link.on_connection(self.leads, []), {})
 
     def test_missing_or_old_leads_db(self):
-        conn = self.conn()
         self.assertEqual(
-            lead_link.on_connection(conn, os.path.join(self.tmp, "nope.db"), [CIAN % 111]), {})
+            lead_link.linked_leads(os.path.join(self.tmp, "nope.db")), {})
         old = os.path.join(self.tmp, "old_leads.db")
         old_conn = sqlite3.connect(old)
         old_conn.execute("CREATE TABLE leads (id INTEGER PRIMARY KEY, user_id INTEGER)")
         old_conn.commit()
         old_conn.close()
-        self.assertEqual(lead_link.on_connection(conn, old, [CIAN % 111]), {})
-        self.assertEqual(
-            lead_link.on_connection(conn, self.leads, []), {})
+        self.assertEqual(lead_link.linked_leads(old), {})
+        self.assertEqual(lead_link.on_connection(None, [CIAN % 111]), {})
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "nope.db")))
+
+    def test_read_is_read_only_and_works_with_cyrillic_path(self):
+        dir_path = os.path.join(self.tmp, "заявки")
+        os.makedirs(dir_path)
+        leads = os.path.join(dir_path, "warm_leads.db")
+        lead_id = warm_leads.save_lead(705, {
+            "city": "Одинцово", "contact_phone": "+79161234567",
+            "contact_via": "typed", "consent_at": "2026-12-03T06:30:00+03:00"},
+            db_path=leads, request_log=os.path.join(self.tmp, "req.txt"))[1]
+        warm_leads.link_lead(lead_id, 705, CIAN % 111, "ref", db_path=leads)
+        self.assertEqual(lead_link.linked_leads(leads)[CIAN % 111]["lead_id"], lead_id)
+        self.assertEqual(os.listdir(dir_path), ["warm_leads.db"])
 
     def test_contact_allowed_by_verdict(self):
         lead = {"lead_id": 1, "phone": "+79161234567", "status": "new"}

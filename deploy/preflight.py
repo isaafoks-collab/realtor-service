@@ -45,7 +45,8 @@ RUNTIME_MODULES = (
 NIGHT_CYCLE_FILES = ("json_to_db.py", "parser_cian.py", "parser_yandex.py",
                      "owner_classifier.py", "db_schema.py")
 EXPECTED_TABLES = ("listings", "notify_queue", "raw_listings", "listing_sources",
-                   "source_health", "price_history", "call_log")
+                   "source_health", "price_history", "call_log",
+                   "contact_view_log")
 REQUIRED_EXCLUDES = ("listings.db-wal", "listings.db-shm", "access.db", "venv/",
                      "warm_leads.db*", "listings.db")
 BOT_TOKEN_RE = re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b")

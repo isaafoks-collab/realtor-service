@@ -3,12 +3,12 @@
 
 Две базы: заявки — warm_leads.db, лоты — listings.db. Признак «собственник на
 связи» в listings не хранится — он вычисляется по заявкам с телефоном,
-привязанным к лоту (on_connection), так что базы не могут разойтись.
+привязанным к лоту (linked_leads), так что базы не могут разойтись.
 
     link_by_ref    ссылка из заявки -> url лота (mark_call.resolve_listing)
     candidates     запасной путь: лоты того же города и комнатности, ближайшие
                    по площади — собственник подтверждает кнопкой
-    on_connection  для карточек Mini App: у каких лотов есть заявка на связи
+    linked_leads   для Mini App: у каких лотов есть заявка на связи
 
 Показ контакта: verdict=1 — всегда, когда заявка привязана; verdict=-1 —
 только когда заявка привязана (решение мастера 02.12.2026, п. 3); verdict=2 —
@@ -16,6 +16,7 @@
 """
 import os
 import sqlite3
+from urllib.request import pathname2url
 
 import mark_call
 import warm_leads
@@ -95,34 +96,44 @@ def candidates(conn, city, rooms, area, limit=CANDIDATE_LIMIT):
     return (near + rest)[:limit]
 
 
-def on_connection(conn, leads_db_path, urls):
-    """{url лота: {lead_id, phone, status}} — лоты, к которым привязана заявка
-    с телефоном и статус не выключен (не «агент»). Из нескольких заявок
-    приоритет у новой. Базы заявок нет или она старой схемы — пусто."""
-    urls = [url for url in urls if url]
-    if not urls or not leads_db_path or not os.path.exists(leads_db_path):
+def _leads_conn(leads_db_path):
+    """База заявок открывается только на чтение: веб-процесс не пишет в неё
+    и не создаёт журнал транзакций."""
+    uri = "file:%s?mode=ro" % pathname2url(os.path.abspath(leads_db_path))
+    return sqlite3.connect(uri, uri=True, timeout=10)
+
+
+def linked_leads(leads_db_path):
+    """{url лота: {lead_id, phone, status}} — лоты с заявкой на связи: телефон
+    есть, статус не выключен (не «агент»). Из нескольких заявок приоритет у
+    новой. Базы заявок нет или она старой схемы — пусто."""
+    if not leads_db_path or not os.path.exists(leads_db_path):
         return {}
+    offs = ",".join("?" * len(warm_leads.OFF_STATUSES))
     try:
-        conn.execute("ATTACH DATABASE ? AS leads_db", (str(leads_db_path),))
-    except sqlite3.OperationalError:
+        conn = _leads_conn(leads_db_path)
+        try:
+            rows = conn.execute(
+                "SELECT listing_id, id, contact_phone, status FROM leads "
+                "WHERE listing_id IS NOT NULL AND contact_phone IS NOT NULL "
+                "AND status NOT IN (%s) ORDER BY id DESC" % offs,
+                list(warm_leads.OFF_STATUSES)).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
         return {}
-    try:
-        marks = ",".join("?" * len(urls))
-        offs = ",".join("?" * len(warm_leads.OFF_STATUSES))
-        rows = conn.execute(
-            "SELECT listing_id, id, contact_phone, status FROM leads_db.leads "
-            "WHERE listing_id IN (%s) AND contact_phone IS NOT NULL "
-            "AND status NOT IN (%s) ORDER BY id DESC" % (marks, offs),
-            list(urls) + list(warm_leads.OFF_STATUSES)).fetchall()
-    except sqlite3.OperationalError:
-        return {}
-    finally:
-        conn.execute("DETACH DATABASE leads_db")
     out = {}
     for url, lead_id, phone, status in rows:
         out.setdefault(url, {"lead_id": lead_id, "phone": phone,
                              "status": status})
     return out
+
+
+def on_connection(leads_db_path, urls):
+    """То же для заданных лотов: {url: {lead_id, phone, status}}."""
+    wanted = set(urls)
+    return {url: info for url, info in linked_leads(leads_db_path).items()
+            if url in wanted}
 
 
 def contact_allowed(verdict, lead):

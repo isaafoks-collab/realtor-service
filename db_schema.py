@@ -167,6 +167,19 @@ CALL_LOG_INDEX_SQL = (
     "ON call_log(listing_id)"
 )
 
+# Контакт собственника из заявки (план B, G3): каждое раскрытие номера в
+# Mini App — кто, когда, по какой заявке. Сам номер в журнал не пишем —
+# он есть в заявке (warm_leads.leads).
+CONTACT_VIEW_LOG_SQL = (
+    "CREATE TABLE IF NOT EXISTS contact_view_log ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " listing_id TEXT NOT NULL,"
+    " lead_id INTEGER NOT NULL,"
+    " user_id TEXT NOT NULL,"
+    " viewed_at TEXT NOT NULL"
+    ")"
+)
+
 _TABLE_SQL = (
     "CREATE TABLE IF NOT EXISTS listings ("
     " url TEXT PRIMARY KEY,"
@@ -278,6 +291,7 @@ def ensure(conn):
     conn.execute(PRICE_HISTORY_INDEX_SQL)
     conn.execute(CALL_LOG_SQL)
     conn.execute(CALL_LOG_INDEX_SQL)
+    conn.execute(CONTACT_VIEW_LOG_SQL)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS notify_queue ("
         " id INTEGER PRIMARY KEY AUTOINCREMENT,"

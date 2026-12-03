@@ -101,11 +101,17 @@ def balcony_label(balconies, loggias):
 
 # --- Поиск ------------------------------------------------------------------
 
-def _filters(city, rooms):
+def _filters(city, rooms, also_urls=None):
     # В поиск попадают только подтверждённые собственники (verdict=1).
-    # Агенты (2) и «не знаем» (-1) остаются в базе, но не в выдаче.
+    # Агенты (2) и «не знаем» (-1) остаются в базе, но не в выдаче. Исключение
+    # — только для Mini App: «не знаем» с заявкой собственника на связи
+    # (also_urls) показываются вместе с остальными (решение мастера 02.12.2026).
     where = ["price IS NOT NULL", OWNER_SQL]
     params = []
+    if also_urls:
+        where[1] = "(%s OR url IN (%s))" % (
+            OWNER_SQL, ",".join("?" * len(also_urls)))
+        params += list(also_urls)
     if city:
         where.append("city = ?")
         params.append(city)
@@ -138,11 +144,27 @@ def price_change(points):
     }
 
 
-def search(db_path, city=None, rooms=None, sort="price_asc", limit=20):
+def search(db_path, city=None, rooms=None, sort="price_asc", limit=20,
+           only_urls=None, first_urls=None, also_urls=None):
+    """only_urls — отдавать только эти лоты (пустой список — ничего);
+    first_urls — эти лоты первыми при любой сортировке; also_urls — показать
+    и эти лоты «не знаем». Всё это нужно только Mini App (контакт
+    собственника); открытые / и /api/search параметров не задают."""
     limit = max(1, min(50, int(limit or 20)))
     order = "price IS NULL, price DESC" if sort == "price_desc" \
         else "price IS NULL, price ASC"
-    where, params = _filters(city, rooms)
+    where, params = _filters(city, rooms, also_urls)
+    if only_urls is not None:
+        if not only_urls:
+            return {"total": 0, "count": 0, "limit": limit, "city": city,
+                    "rooms": rooms, "sort": sort, "items": []}
+        where += " AND url IN (%s)" % ",".join("?" * len(only_urls))
+        params = params + list(only_urls)
+    order_params = []
+    if first_urls:
+        # NOT IN = 0 у лотов из списка — они и идут первыми
+        order = "url NOT IN (%s), " % ",".join("?" * len(first_urls)) + order
+        order_params = list(first_urls)
 
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
@@ -151,7 +173,8 @@ def search(db_path, city=None, rooms=None, sort="price_asc", limit=20):
             "SELECT COUNT(*) FROM listings WHERE " + where, params).fetchone()[0]
         rows = conn.execute(
             "SELECT " + SELECT_FIELDS + " FROM listings WHERE " + where +
-            " ORDER BY " + order + " LIMIT ?", params + [limit]).fetchall()
+            " ORDER BY " + order + " LIMIT ?",
+            params + order_params + [limit]).fetchall()
 
         history = {}
         urls = [row["url"] for row in rows]

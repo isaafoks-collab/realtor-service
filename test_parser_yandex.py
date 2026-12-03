@@ -18,7 +18,9 @@ class FakeResp:
 
 
 def fixture(name):
-    with open(os.path.join(ROOT, "data", name), encoding="utf-8") as f:
+    # Начало реальной страницы (первые 2.5 КБ): капчу ищем в <title> внутри
+    # первых 2000 знаков, целиком страницы по 3 МБ в git не нужны.
+    with open(os.path.join(ROOT, "fixtures", name), encoding="utf-8") as f:
         return f.read()
 
 
@@ -38,11 +40,11 @@ class TestCaptchaGuard(unittest.TestCase):
     def test_real_catalog_page_ok(self):
         self.assertFalse(parser_yandex.captcha_hit(
             FakeResp(headers={"Content-Type": "text/html"},
-                     text=fixture("yandex_page.html"))))
+                     text=fixture("yandex_catalog_head.html"))))
 
     def test_saved_404_page_is_not_captcha(self):
         self.assertFalse(parser_yandex.captcha_hit(
-            FakeResp(text=fixture("yandex_404.html"))))
+            FakeResp(text=fixture("yandex_404_head.html"))))
 
 
 if __name__ == "__main__":

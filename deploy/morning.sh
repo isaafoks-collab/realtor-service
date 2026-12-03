@@ -44,11 +44,16 @@ find "$BACKUP_DIR" -name 'listings_backup_????-??-??.sqlite*' -mtime +"$BACKUP_K
 $PY daily_digest.py
 rc_digest=$?
 if [ "$rc_digest" -ne 0 ]; then
-  exit "$rc_digest"   # digest сам сообщил человеку
+  # Сводка не ушла (Telegram с сервера недоступен) — это сбой, но разбор и
+  # копия уже сделаны; витрину после него не срываем, сбой вернём кодом выхода.
+  echo "morning: сводка не отправилась (rc=$rc_digest)"
 fi
 
 # Витрина: публикация public-страницы после успешного прогона.
 # Ошибка витрины никогда не роняет утренний прогон.
 bash "$PWD/deploy/publish_vitrina.sh" || true
 
+if [ "$rc_digest" -ne 0 ]; then
+  exit "$rc_digest"
+fi
 echo "morning: прогон завершён"

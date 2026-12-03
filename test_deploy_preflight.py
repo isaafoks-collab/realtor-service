@@ -147,13 +147,27 @@ class DraftsCase(unittest.TestCase):
     def test_domain_vhost_proxies_to_webapp(self):
         # Задача C (02.12.2026): сайт techspendaudit.com -> webapp на localhost;
         # HTTPS дописывает certbot, поэтому в репозитории только HTTP-часть.
+        # Только главное имя: www мастер не использует (03.12.2026).
         with open(os.path.join(HERE, "deploy", "nginx-techspendaudit.com.conf"),
                   encoding="utf-8") as handle:
             text = handle.read()
-        self.assertIn("server_name techspendaudit.com www.techspendaudit.com;", text)
+        self.assertIn("server_name techspendaudit.com;", text)
+        self.assertNotIn("www.", text.split("server {")[1])
         self.assertIn("proxy_pass http://127.0.0.1:8000;", text)
         self.assertIn("acme-challenge", text)
         self.assertNotIn("listen 443", text)
+
+    def test_morning_survives_unreachable_telegram(self):
+        # 03.12.2026: сводка в Telegram падает на недоступном api.telegram.org
+        # и не должна срывать публикацию витрины; сбой возвращается кодом выхода.
+        with open(os.path.join(HERE, "deploy", "morning.sh"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        digest = text.index("$PY daily_digest.py")
+        vitrine = text.index("deploy/publish_vitrina.sh")
+        final_exit = text.rindex('exit "$rc_digest"')
+        self.assertLess(digest, vitrine)
+        self.assertLess(vitrine, final_exit)
 
 
 class CliCase(unittest.TestCase):

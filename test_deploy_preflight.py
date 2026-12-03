@@ -118,7 +118,7 @@ class DraftsCase(unittest.TestCase):
         with open(os.path.join(HERE, "deploy", "nginx-techspendaudit.com.conf"),
                   encoding="utf-8") as handle:
             text = handle.read()
-        self.assertIn("server_name techspendaudit.com;", text)
+        self.assertIn("server_name techspendaudit.com www.techspendaudit.com;", text)
         self.assertIn("proxy_pass http://127.0.0.1:8000;", text)
         self.assertIn("acme-challenge", text)
         self.assertNotIn("listen 443", text)

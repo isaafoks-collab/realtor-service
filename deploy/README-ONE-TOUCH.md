@@ -125,8 +125,10 @@ localhost. Нужны nginx (черновик `deploy/nginx-realtor-webapp.conf.
 
    Копия, не симлинк: certbot дописывает сертификат прямо в файл, и деплой
    не должен его затирать.
-3. Сертификат (бесплатный): `certbot --nginx -d techspendaudit.com --redirect`;
-   продлевается сам (`certbot renew` по таймеру).
+3. Сертификат (бесплатный), на оба имени:
+   `certbot --nginx -d techspendaudit.com -d www.techspendaudit.com --redirect
+   -n --agree-tos --register-unsafely-without-email`; продлевается сам
+   (`certbot renew` по таймеру).
 4. Проверка: `curl -s https://techspendaudit.com/health` → `ok`.
 5. Кнопка меню бота → `https://techspendaudit.com/app`.
 

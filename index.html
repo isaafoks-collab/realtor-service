@@ -3,33 +3,368 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Свежие лоты-собственники — 02.12.2026 04:50 UTC</title>
+<title>Свежие лоты — сегодня в 11:39</title>
 <style>
- body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-        max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
- h1 { font-size: 1.4rem; }
- .counters { color: #555; font-size: .95rem; margin-bottom: 1.5rem; }
- table { border-collapse: collapse; width: 100%; font-size: .95rem; }
- th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid #e5e5e5;
-          vertical-align: top; }
- th { border-bottom: 2px solid #999; }
- a { color: #0b57d0; text-decoration: none; word-break: break-all; }
- footer { margin-top: 2rem; color: #888; font-size: .85rem; }
+  :root {
+    --bg: #ffffff; --text: #1a1a1a; --muted: #555; --card-bg: #f7f7f7;
+    --card-border: #e0e0e0; --accent: #0b57d0; --accent-bg: #eef4ff;
+    --owner-bg: #f0fdf4; --agent-bg: #fffbeb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121212; --text: #e0e0e0; --muted: #999; --card-bg: #1e1e1e;
+      --card-border: #333; --accent: #66b3ff; --accent-bg: #1a2a44;
+      --owner-bg: #1a2e1a; --agent-bg: #2a2a1a;
+    }
+  }
+  html.dark {
+    --bg: #121212; --text: #e0e0e0; --muted: #999; --card-bg: #1e1e1e;
+    --card-border: #333; --accent: #66b3ff; --accent-bg: #1a2a44;
+    --owner-bg: #1a2e1a; --agent-bg: #2a2a1a;
+  }
+  body {
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    max-width: 800px; margin: 0 auto; padding: 1rem;
+    background: var(--bg); color: var(--text); font-size: 18px; line-height: 1.5;
+  }
+  h1 { font-size: 1.6rem; margin: 1rem 0 0.5rem; }
+  .updated { color: var(--muted); font-size: 1rem; margin-bottom: 1.5rem; }
+  .section { margin: 2rem 0; }
+  .section h2 {
+    font-size: 1.3rem; padding: 0.75rem 1rem; border-radius: 8px;
+    background: var(--owner-bg); margin-bottom: 1rem;
+  }
+  .section.agents h2 { background: var(--agent-bg); }
+  .card {
+    background: var(--card-bg); border: 1px solid var(--card-border);
+    border-radius: 12px; padding: 1rem; margin-bottom: 1rem;
+  }
+  .card img {
+    width: 100%; max-height: 200px; object-fit: cover; border-radius: 8px;
+    margin-bottom: 0.75rem;
+  }
+  .card .price { font-size: 1.4rem; font-weight: 700; color: var(--accent); }
+  .card .address { color: var(--muted); margin: 0.5rem 0; }
+  .card .area { font-size: 0.95rem; color: var(--muted); }
+  .card a.btn {
+    display: inline-block; margin-top: 0.75rem; padding: 0.75rem 1.5rem;
+    font-size: 1.1rem; font-weight: 600; color: #fff;
+    background: var(--accent); border-radius: 8px; text-decoration: none;
+  }
+  .card a.btn:active { opacity: 0.8; }
+  .theme-toggle {
+    position: fixed; top: 1rem; right: 1rem; padding: 0.5rem 1rem;
+    font-size: 0.9rem; background: var(--card-bg); color: var(--text);
+    border: 1px solid var(--card-border); border-radius: 8px; cursor: pointer;
+  }
+  footer { margin-top: 2rem; padding: 1rem 0; color: var(--muted); font-size: 0.9rem;
+    border-top: 1px solid var(--card-border); }
 </style>
 </head>
 <body>
-<h1>Свежие лоты-собственники</h1>
-<div class="counters">Прогон: 02.12.2026 04:50 UTC &middot; Лотов в базе: 12031
- &middot; Собственников: 3208 &middot; Городов: 66</div>
-<table>
-<tr><th>Район</th><th>Цена</th><th>Площадь</th><th>Комментарий</th><th>Ссылка</th></tr>
-<tr><td>Краснодар</td><td>11 499 000 ₽</td><td>76 м²</td><td>3-комн.; 13 эт.; собственник</td><td><a href="https://www.cian.ru/sale/flat/329325462/">объявление</a></td></tr>
-<tr><td>Краснодар</td><td>8 600 000 ₽</td><td>90,2 м²</td><td>3-комн.; 3 эт.; собственник</td><td><a href="https://www.cian.ru/sale/flat/337170331/">объявление</a></td></tr>
-<tr><td>Краснодар</td><td>5 299 999 ₽</td><td>37 м²</td><td>1-комн.; 9 эт.; собственник</td><td><a href="https://www.cian.ru/sale/flat/313590795/">объявление</a></td></tr>
-<tr><td>Краснодар</td><td>3 300 000 ₽</td><td>27 м²</td><td>1-комн.; 2 эт.; собственник</td><td><a href="https://www.cian.ru/sale/flat/337067016/">объявление</a></td></tr>
-<tr><td>Краснодар</td><td>2 500 000 ₽</td><td>35 м²</td><td>1-комн.; 3 эт.; собственник</td><td><a href="https://www.cian.ru/sale/flat/334499952/">объявление</a></td></tr>
-</table>
-<footer>Обновляется после утреннего прогона парсера. Источник — открытые
-объявления ЦИАН и Яндекс.Недвижимость. Ссылки ведут на исходные объявления.</footer>
+<button class="theme-toggle" onclick="toggleTheme()">🌙 / ☀️</button>
+<h1>Свежие лоты</h1>
+<div class="updated">Обновлено: сегодня в 11:39</div>
+
+<div class="section owners">
+<h2>🏠 Собственники напрямую</h2>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/13457073/avito_7750126018_478194/main" alt="Московская улица, 85" loading="lazy">
+  <div class="price">1 800 000 ₽</div>
+  <div class="address">Петровск — Московская улица, 85</div>
+  <div class="area">44 м² — 2-комн.; 4/5 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/7210019003141233283/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/17824425/add.5fc4c91c560c85f837b7c4af63dd9ac6.realty-api-vos/main" alt="Волоколамское шоссе, 81/2с2" loading="lazy">
+  <div class="price">29 350 000 ₽</div>
+  <div class="address">Москва — Волоколамское шоссе, 81/2с2</div>
+  <div class="area">65,2 м² — 3-комн.; 12/25 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/3237287349750207488/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/14293020/add.b16f287fb08e03298b7cb6e45ad8c811.realty-api-vos/main" alt="Люберцы, микрорайон Зенино ЖК Самолёт, Озёрная улица, 3" loading="lazy">
+  <div class="price">9 390 000 ₽</div>
+  <div class="address">Москва — Люберцы, микрорайон Зенино ЖК Самолёт, Озёрная улица, 3</div>
+  <div class="area">34,3 м² — 1-комн.; 11/17 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/6820683506925155072/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/13912669/avito_8464257756_591760/main" alt="Спортивная улица, 12/1" loading="lazy">
+  <div class="price">10 250 000 ₽</div>
+  <div class="address">Звенигород — Спортивная улица, 12/1</div>
+  <div class="area">47 м² — 1-комн.; 10/13 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/7209995091098119746/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/8332981/domclick_2082158207_483728/main" alt="Юбилейный проспект, 39" loading="lazy">
+  <div class="price">18 500 000 ₽</div>
+  <div class="address">Реутов — Юбилейный проспект, 39</div>
+  <div class="area">52 м² — 1-комн.; 16/25 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/2485491384354905278/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/15049560/avito_8468983584_529289/main" alt="Юбилейный проспект, 42" loading="lazy">
+  <div class="price">22 950 000 ₽</div>
+  <div class="address">Реутов — Юбилейный проспект, 42</div>
+  <div class="area">59 м² — 1-комн.; 7/25 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/7209995087345051397/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/13816893/add.c856abfd371905caf0a69f7a5b1a221d.realty-api-vos/main" alt="Лесная улица, 11к1" loading="lazy">
+  <div class="price">22 500 000 ₽</div>
+  <div class="address">Реутов — Лесная улица, 11к1</div>
+  <div class="area">74 м² — 3-комн.; 5/25 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/5203633932153052161/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/15528624/add.8de901a93ffabb94851e9f3ed0c02b39.realty-api-vos/main" alt="Комсомольская улица, 12" loading="lazy">
+  <div class="price">12 500 000 ₽</div>
+  <div class="address">Реутов — Комсомольская улица, 12</div>
+  <div class="area">38 м² — 5/23 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/667988688224814848/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/16795949/avito_8554445894_592008/main" alt="Пионерская улица, 1А" loading="lazy">
+  <div class="price">6 990 000 ₽</div>
+  <div class="address">Королёв — Пионерская улица, 1А</div>
+  <div class="area">37 м² — 9/11 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/7209994265663420134/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/14814928/avito_8579431497_591172/main" alt="улица Яганова, 12" loading="lazy">
+  <div class="price">6 700 000 ₽</div>
+  <div class="address">Балашиха — улица Яганова, 12</div>
+  <div class="area">24 м² — 2/25 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/7209994206201720033/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/20657783/avito_3486436996_592590/main" alt="улица Дмитриева, 30" loading="lazy">
+  <div class="price">11 400 000 ₽</div>
+  <div class="address">Балашиха — улица Дмитриева, 30</div>
+  <div class="area">60 м² — 2-комн.; 11/24 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/7210127232353304002/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/21102115/domclick_2082105495_508432/main" alt="улица Генерала Стрельбицкого, 12" loading="lazy">
+  <div class="price">11 000 000 ₽</div>
+  <div class="address">Подольск — улица Генерала Стрельбицкого, 12</div>
+  <div class="area">56 м² — 2-комн.; 22/22 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/2485491384359610057/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/12797795/add.16cec711e4d6de648b23292104a4bb1e.realty-api-vos/main" alt="Колхозная улица, 1/6" loading="lazy">
+  <div class="price">7 750 000 ₽</div>
+  <div class="address">Подольск — Колхозная улица, 1/6</div>
+  <div class="area">41,6 м² — 1-комн.; 2/17 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/8030783897651112448/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/10129302/domclick_2078844244_529053/main" alt="Октябрьский проспект, 3" loading="lazy">
+  <div class="price">8 700 000 ₽</div>
+  <div class="address">Подольск — Октябрьский проспект, 3</div>
+  <div class="area">55 м² — 3-комн.; 7/9 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/2485491406343135810/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/14912514/add.d5dfc88c4b05e31e7023aa027d2cc2b7.realty-api-vos/main" alt="Северная улица, 9А" loading="lazy">
+  <div class="price">9 500 000 ₽</div>
+  <div class="address">Подольск — Северная улица, 9А</div>
+  <div class="area">42,9 м² — 1-комн.; 17/17 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/1059308014768187648/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/13813756/domclick_2082382892_532258/main" alt="Колхозная улица, 1/6" loading="lazy">
+  <div class="price">7 750 000 ₽</div>
+  <div class="address">Подольск — Колхозная улица, 1/6</div>
+  <div class="area">41 м² — 1-комн.; 2/15 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/2485491384295049119/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/18101215/avito_8476920104_532369/main" alt="улица Клемента Готвальда, 19А" loading="lazy">
+  <div class="price">8 200 000 ₽</div>
+  <div class="address">Подольск — улица Клемента Готвальда, 19А</div>
+  <div class="area">46 м² — 2-комн.; 4/5 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/7209995061613079239/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/10159823/avito_8495375152_535413/main" alt="Красногвардейский бульвар, 23А" loading="lazy">
+  <div class="price">11 000 000 ₽</div>
+  <div class="address">Подольск — Красногвардейский бульвар, 23А</div>
+  <div class="area">61 м² — 3-комн.; 5/5 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/7209995007642362891/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/13999248/add.eba3124b46ff1660ae145f0c81a6dd16.realty-api-vos/main" alt="деревня Бородино, Варшавское шоссе, 70" loading="lazy">
+  <div class="price">4 850 000 ₽</div>
+  <div class="address">Подольск — деревня Бородино, Варшавское шоссе, 70</div>
+  <div class="area">24 м² — 2/4 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/8659603899808565761/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/15049560/avito_8505810118_538824/main" alt="Ленинградская улица, 20" loading="lazy">
+  <div class="price">7 500 000 ₽</div>
+  <div class="address">Подольск — Ленинградская улица, 20</div>
+  <div class="area">48 м² — 2-комн.; 2/5 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/7209994402227396893/">Открыть объявление</a>
+</div>
+</div>
+
+<div class="section agents">
+<h2>📋 Через агентов</h2>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/8332981/avito_8360058227_522401/main" alt="улица Баукова, 2" loading="lazy">
+  <div class="price">2 160 000 ₽</div>
+  <div class="address">Петровск — улица Баукова, 2</div>
+  <div class="area">42 м² — 3-комн.; 1/2 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/7209995947596405319/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-verba/997355/2a0000019643397d375116ce105093eb4677/realty_main" alt="улица Луначарского, 55" loading="lazy">
+  <div class="price">5 000 000 ₽</div>
+  <div class="address">Балашов — улица Луначарского, 55</div>
+  <div class="area">45,3 м² — 1-комн.; 2/8 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/4653503451599115457/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-verba/997355/2a0000019643397d375116ce105093eb4677/realty_main" alt="улица Луначарского, 55" loading="lazy">
+  <div class="price">7 000 000 ₽</div>
+  <div class="address">Балашов — улица Луначарского, 55</div>
+  <div class="area">65,6 м² — 2-комн.; 6/8 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/6114030330095688071/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-verba/997355/2a0000019643397d375116ce105093eb4677/realty_main" alt="улица Луначарского, 55" loading="lazy">
+  <div class="price">8 970 000 ₽</div>
+  <div class="address">Балашов — улица Луначарского, 55</div>
+  <div class="area">89,7 м² — 3-комн.; 6/8 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/8185767759825931197/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-verba/997355/2a0000019643397d375116ce105093eb4677/realty_main" alt="улица Луначарского, 55" loading="lazy">
+  <div class="price">9 660 000 ₽</div>
+  <div class="address">Балашов — улица Луначарского, 55</div>
+  <div class="area">96,6 м² — 3-комн.; 3/8 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/4734556736841892775/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-verba/997355/2a0000019643397d375116ce105093eb4677/realty_main" alt="улица Луначарского, 55" loading="lazy">
+  <div class="price">7 540 000 ₽</div>
+  <div class="address">Балашов — улица Луначарского, 55</div>
+  <div class="area">75,4 м² — 2-комн.; 8/8 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/1946631544621657081/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-verba/997355/2a0000019643397d375116ce105093eb4677/realty_main" alt="улица Луначарского, 55" loading="lazy">
+  <div class="price">7 540 000 ₽</div>
+  <div class="address">Балашов — улица Луначарского, 55</div>
+  <div class="area">75,4 м² — 2-комн.; 2/8 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/7150383973983854471/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-verba/997355/2a0000019643397d375116ce105093eb4677/realty_main" alt="улица Луначарского, 55" loading="lazy">
+  <div class="price">9 660 000 ₽</div>
+  <div class="address">Балашов — улица Луначарского, 55</div>
+  <div class="area">96,6 м² — 3-комн.; 7/8 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/3516151534050084186/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-verba/997355/2a0000019643397d375116ce105093eb4677/realty_main" alt="улица Луначарского, 55" loading="lazy">
+  <div class="price">5 000 000 ₽</div>
+  <div class="address">Балашов — улица Луначарского, 55</div>
+  <div class="area">45,3 м² — 1-комн.; 8/8 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/8273156765195635546/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-verba/997355/2a0000019643397d375116ce105093eb4677/realty_main" alt="улица Луначарского, 55" loading="lazy">
+  <div class="price">8 970 000 ₽</div>
+  <div class="address">Балашов — улица Луначарского, 55</div>
+  <div class="area">89,7 м² — 3-комн.; 7/8 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/4584422822576172496/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-verba/997355/2a0000019643397d375116ce105093eb4677/realty_main" alt="улица Луначарского, 55" loading="lazy">
+  <div class="price">8 970 000 ₽</div>
+  <div class="address">Балашов — улица Луначарского, 55</div>
+  <div class="area">89,7 м² — 3-комн.; 1/8 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/8473075239963235590/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/15438525/avito_8487095670_573916/main" alt="улица Титова, 11/1" loading="lazy">
+  <div class="price">3 403 850 ₽</div>
+  <div class="address">Балашов — улица Титова, 11/1</div>
+  <div class="area">36 м² — 1-комн.; 3/9 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/7209995033464005186/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/13293441/8af8ef9b-b9c8-4ec8-a379-e900ca23d382/main" alt="Юбилейная улица, 30" loading="lazy">
+  <div class="price">2 600 000 ₽</div>
+  <div class="address">Балашов — Юбилейная улица, 30</div>
+  <div class="area">29,8 м² — 1-комн.; 1/5 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/383951598895146961/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/20032892/300f9409-46aa-42a7-9b08-46055dd975ef/main" alt="проспект Космонавтов, 16" loading="lazy">
+  <div class="price">3 300 000 ₽</div>
+  <div class="address">Балашов — проспект Космонавтов, 16</div>
+  <div class="area">44 м² — 2-комн.; 5/5 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/1696323120613634465/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/15229691/ae2cd3e1-499c-4b89-bfdb-a250f83dcda3/main" alt="улица Орджоникидзе, 5" loading="lazy">
+  <div class="price">3 500 000 ₽</div>
+  <div class="address">Балашов — улица Орджоникидзе, 5</div>
+  <div class="area">48,5 м² — 2-комн.; 2/5 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/1696323120614432871/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/9897712/83898eda-3434-43e8-9567-06aa372757d8/main" alt="улица Орджоникидзе, 12Б" loading="lazy">
+  <div class="price">7 200 000 ₽</div>
+  <div class="address">Балашов — улица Орджоникидзе, 12Б</div>
+  <div class="area">60,3 м² — 3-комн.; 3/5 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/383951598895146248/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/13231274/39a73de5-2217-410c-8e83-f484f61da415/main" alt="улица Карла Маркса, 46" loading="lazy">
+  <div class="price">5 500 000 ₽</div>
+  <div class="address">Балашов — улица Карла Маркса, 46</div>
+  <div class="area">43,6 м² — 2-комн.; 4/5 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/383951598895146251/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/14789446/87f927f2-8107-43f5-93db-9ed143fc4aa8/main" alt="улица Орджоникидзе, 5" loading="lazy">
+  <div class="price">3 750 000 ₽</div>
+  <div class="address">Балашов — улица Орджоникидзе, 5</div>
+  <div class="area">45,8 м² — 2-комн.; 1/5 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/1696323120589622729/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/20492018/7caf6e7a-c799-45fe-9df2-79fbe089bf74/main" alt="улица Энтузиастов, 6" loading="lazy">
+  <div class="price">5 100 000 ₽</div>
+  <div class="address">Балашов — улица Энтузиастов, 6</div>
+  <div class="area">40,8 м² — 2-комн.; 2/5 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/1696323120588726181/">Открыть объявление</a>
+</div>
+<div class="card">
+  <img src="https://avatars.mds.yandex.net/get-realty-offers/17783839/2aef63b3-9253-4fa3-b195-0f887f073489/main" alt="улица Орджоникидзе, 13Б" loading="lazy">
+  <div class="price">6 900 000 ₽</div>
+  <div class="address">Балашов — улица Орджоникидзе, 13Б</div>
+  <div class="area">70,9 м² — 3-комн.; 4/5 эт.</div>
+  <a class="btn" href="https://realty.yandex.ru/offer/383951598895144113/">Открыть объявление</a>
+</div>
+</div>
+
+<footer>
+Источник: ЦИАН, Яндекс.Недвижимость. Обновляется каждое утро в 07:02.
+</footer>
+<script>
+function toggleTheme() {
+  document.documentElement.classList.toggle('dark');
+  localStorage.setItem('dark', document.documentElement.classList.contains('dark'));
+}
+if (localStorage.getItem('dark') === 'true') {
+  document.documentElement.classList.add('dark');
+}
+</script>
 </body>
 </html>

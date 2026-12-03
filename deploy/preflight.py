@@ -38,7 +38,7 @@ if ROOT not in sys.path:
 RUNTIME_MODULES = (
     "db_schema", "contacts", "enrich", "geo", "owner_classifier", "mark_call",
     "json_to_db", "webapp", "miniapp", "daily_digest", "runner", "vitrina_gen",
-    "access", "warm_leads", "sources", "sources.base", "sources.dedup",
+    "access", "warm_leads", "lead_link", "sources", "sources.base", "sources.dedup",
     "sources.cian", "sources.yandex", "sources.telegram", "sources.vk",
     "sources.social",
 )

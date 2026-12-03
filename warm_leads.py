@@ -14,12 +14,20 @@ import datetime
 import os
 import re
 import sqlite3
+from urllib.parse import quote
 
 DB_PATH = os.getenv("WARM_LEADS_DB", "warm_leads.db")
 LOG_PATH = os.getenv("WARM_LEADS_LOG", os.path.join("data", "warm_leads_log.txt"))
 REQUEST_LOG_PATH = os.getenv("WARM_LEADS_REQUEST_LOG",
                              os.path.join("data", "leads_requests.txt"))
+MINIAPP_URL = os.getenv("MINIAPP_URL", "https://techspendaudit.com/app").rstrip("/")
 MSK = datetime.timezone(datetime.timedelta(hours=3))
+
+# Статусы заявки: new — новая; handled — риэлтор обработал в боте; owner /
+# no_answer / agent — итог звонка из Mini App (G3). «Агент» — звонить больше
+# некому: контакт такого лота в Mini App не показывается.
+STATUSES = ("new", "handled", "owner", "no_answer", "agent")
+OFF_STATUSES = ("agent",)
 
 # Анти-спам (так же, как в референсе SamoletPlus): пауза между заявками
 # одного пользователя, окно и порог — сколько заявок за окно он может оставить.
@@ -57,9 +65,17 @@ CONTACT_COLUMNS = (
     "listing_ref TEXT",     # ссылка на объявление в том виде, как её прислали
 )
 
+# Связка с лотом (G2): listing_id — url строки listings.
+LINK_COLUMNS = (
+    "listing_id TEXT",
+    "linked_at TEXT",
+    "link_via TEXT",        # ref — по ссылке из заявки, pick — собственник выбрал карточку
+)
+
 LEAD_COLUMNS = ("id, user_id, username, city, rooms, area, floor, price_wish, "
                 "deadline, status, created_at, contact_phone, contact_via, "
-                "consent_at, address, listing_ref")
+                "consent_at, address, listing_ref, listing_id, linked_at, "
+                "link_via")
 
 
 def normalize_phone(text):
@@ -90,13 +106,54 @@ def format_phone(phone):
 
 def _conn(path):
     conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
     conn.execute(_SCHEMA)
     cols = [row[1] for row in conn.execute("PRAGMA table_info(leads)")]
-    for decl in CONTACT_COLUMNS:
+    for decl in CONTACT_COLUMNS + LINK_COLUMNS:
         if decl.split()[0] not in cols:
             conn.execute("ALTER TABLE leads ADD COLUMN %s" % decl)
     conn.commit()
     return conn
+
+
+def lot_url(listing_id):
+    """Ссылка на карточку лота в Mini App."""
+    return "%s?lot=%s" % (MINIAPP_URL, quote(listing_id or "", safe=""))
+
+
+def link_lead(lead_id, user_id, listing_id, via="ref", db_path=None):
+    """Привязать заявку к лоту. Только свою заявку (user_id) — чужую кнопкой
+    «Это моя квартира» не прицепить. -> True, если заявка найдена."""
+    path = db_path or DB_PATH
+    stamp = datetime.datetime.now(MSK)
+    conn = _conn(path)
+    try:
+        cur = conn.execute(
+            "UPDATE leads SET listing_id=?, linked_at=?, link_via=? "
+            "WHERE id=? AND user_id=?",
+            (listing_id, stamp.isoformat(timespec="seconds"),
+             via, lead_id, user_id))
+        conn.commit()
+    finally:
+        conn.close()
+    if cur.rowcount > 0:
+        _log_request(None, user_id, "link_" + via, lead_id, stamp)
+    return cur.rowcount > 0
+
+
+def set_status(lead_id, status, db_path=None):
+    """Сменить статус заявки (итог звонка, обработка). -> True, если изменена."""
+    if status not in STATUSES:
+        raise ValueError("неизвестный статус заявки: %r" % status)
+    path = db_path or DB_PATH
+    conn = _conn(path)
+    try:
+        cur = conn.execute("UPDATE leads SET status=? WHERE id=? AND status<>?",
+                           (status, lead_id, status))
+        conn.commit()
+    finally:
+        conn.close()
+    return cur.rowcount > 0
 
 
 def _log_request(path, user_id, outcome, lead_id, now):
@@ -199,13 +256,15 @@ def get_lead(user_id, db_path=None):
 
 
 def build_card(row, ref=None):
-    """row — строка LEAD_COLUMNS: (id, user_id, username, city, rooms, area,
-    floor, price_wish, deadline, status, created_at-iso, contact_phone,
-    contact_via, consent_at, address, listing_ref).
-    ref: текущее время МСК (по умолчанию — сейчас)."""
-    (_id, _user_id, _username, city, rooms, area, floor,
-     price_wish, deadline, _status, created_at) = row[:11]
-    phone, via, consent_at, address, listing_ref = row[11:16]
+    """row — строка LEAD_COLUMNS (sqlite3.Row). ref: текущее время МСК
+    (по умолчанию — сейчас)."""
+    city, rooms, area, floor = row["city"], row["rooms"], row["area"], row["floor"]
+    price_wish, deadline = row["price_wish"], row["deadline"]
+    created_at = row["created_at"]
+    phone, via, consent_at = (row["contact_phone"], row["contact_via"],
+                              row["consent_at"])
+    address, listing_ref = row["address"], row["listing_ref"]
+    listing_id = row["listing_id"]
     ref = ref or datetime.datetime.now(MSK)
     created = datetime.datetime.fromisoformat(created_at)
     parts = []
@@ -225,6 +284,8 @@ def build_card(row, ref=None):
         lines.append("Адрес: %s" % address)
     if listing_ref:
         lines.append("Объявление: %s" % listing_ref)
+    if listing_id:
+        lines.append("Карточка в Mini App: %s" % lot_url(listing_id))
     if price_wish:
         lines.append("Ожидаемая цена: %s" % price_wish)
     if deadline:

@@ -28,6 +28,8 @@ on:
       - "mark_call.py"
       - "miniapp.py"
       - "webapp.py"
+      # План B: связка заявки собственника с лотом
+      - "lead_link.py"
       - "daily_digest.py"
       - "vitrina_gen.py"
       - "sources/**"

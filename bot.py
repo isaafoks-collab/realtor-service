@@ -6,6 +6,7 @@ from telebot import types
 from access import grant, has_access
 from geo import REGION_CITIES
 import warm_leads
+import lead_link
 from notify import Notifier
 from owner_classifier import OWNER_SQL
 
@@ -356,6 +357,91 @@ def ask_consent(m, st):
         reply_markup=consent_phone_kb())
 
 
+def lot_line(lot):
+    """Строка лота для списка кандидатов: «3-к, 54 м² · 6 500 000 ₽ · адрес»."""
+    parts = []
+    if lot.get("rooms"):
+        parts.append("%s-к" % lot["rooms"])
+    if lot.get("area"):
+        parts.append("%g м²" % lot["area"])
+    if lot.get("price"):
+        parts.append("{:,.0f} ₽".format(lot["price"]).replace(",", " "))
+    if lot.get("address"):
+        parts.append(lot["address"])
+    return " · ".join(parts) or lot["url"]
+
+
+def link_lead_by_ref(m, lead_id, st):
+    """В заявке есть ссылка на объявление — ищем лот в нашей базе (G2).
+    -> url лота | None."""
+    ref = st.get("h_ref")
+    if not ref or not os.path.exists(DB):
+        return None
+    conn = sqlite3.connect(DB)
+    try:
+        listing_id = lead_link.link_by_ref(conn, ref)
+    finally:
+        conn.close()
+    if listing_id and warm_leads.link_lead(lead_id, m.from_user.id, listing_id, "ref"):
+        return listing_id
+    return None
+
+
+def offer_candidates(m, lead_id, st):
+    """Ссылки нет или лот по ней не нашёлся — собственник выбирает своё
+    объявление из лотов того же города («Это моя квартира»)."""
+    if not os.path.exists(DB):
+        return
+    conn = sqlite3.connect(DB)
+    try:
+        found = lead_link.candidates(conn, st.get("h_city"), st.get("h_rooms"),
+                                     st.get("h_area"))
+    finally:
+        conn.close()
+    if not found:
+        return
+    lines = ["Похоже, ваше объявление уже есть в нашей подборке. Нажмите кнопку "
+             "под нужным номером — риэлтор увидит карточку. Если объявления в "
+             "списке нет, ничего нажимать не нужно."]
+    kb = types.InlineKeyboardMarkup()
+    for n, lot in enumerate(found, 1):
+        lines.append("%d. %s" % (n, lot_line(lot)))
+        kb.add(types.InlineKeyboardButton("Это моя квартира — %d" % n,
+                                          callback_data="pick:%d:%d" % (lead_id, n)))
+    state.setdefault(m.chat.id, {})["pick_%d" % lead_id] = [lot["url"] for lot in found]
+    bot.send_message(m.chat.id, "\n".join(lines), reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda call: (call.data or "").startswith("pick:"))
+def picked_candidate(call):
+    """Собственник нажал «Это моя квартира» — заявка привязывается к лоту."""
+    chat_id = call.message.chat.id
+    parts = (call.data or "").split(":")
+    try:
+        lead_id, n = int(parts[1]), int(parts[2]) - 1
+    except (IndexError, ValueError):
+        bot.answer_callback_query(call.id, "Не понял кнопку")
+        return
+    urls = state.get(chat_id, {}).get("pick_%d" % lead_id) or []
+    if not 0 <= n < len(urls):
+        bot.answer_callback_query(call.id, "Список устарел")
+        bot.send_message(chat_id, "Не получилось связать заявку. Нажмите "
+                         "«🛠 Нужна помощь риэлтору» ещё раз.")
+        return
+    listing_id = urls[n]
+    if not warm_leads.link_lead(lead_id, call.from_user.id, listing_id, "pick"):
+        bot.answer_callback_query(call.id, "Заявка не найдена")
+        return
+    bot.answer_callback_query(call.id, "Готово")
+    bot.send_message(chat_id, "Готово: заявка №%d связана с вашим объявлением — "
+                     "риэлтор увидит карточку." % lead_id)
+    follow_up = "Заявка №%d: собственник подтвердил своё объявление.\nКарточка: %s" % (
+        lead_id, warm_leads.lot_url(listing_id))
+    warm_leads.deliver(follow_up, send=(
+        lambda c: bot.send_message(REALTOR_CHAT_ID, c)
+    ) if REALTOR_CHAT_ID else None)
+
+
 def finish_lead(m, st):
     payload = {
         "username": m.from_user.username,
@@ -368,12 +454,19 @@ def finish_lead(m, st):
     }
     res, lead_id = warm_leads.save_lead(m.from_user.id, payload)
     if res == "new":
-        send_menu(m, "Отлично, принёс заявку №%d. Если риэлтор не позвонил — "
-                     "нажмите ещё раз." % lead_id)
+        listing_id = link_lead_by_ref(m, lead_id, st)
+        if listing_id:
+            send_menu(m, "Отлично, принёс заявку №%d — она связана с вашим "
+                         "объявлением." % lead_id)
+        else:
+            send_menu(m, "Отлично, принёс заявку №%d. Если риэлтор не позвонил — "
+                         "нажмите ещё раз." % lead_id)
         _, card = warm_leads.get_lead(m.from_user.id)
         warm_leads.deliver(card, send=(
             lambda c: bot.send_message(REALTOR_CHAT_ID, c)
         ) if REALTOR_CHAT_ID else None)
+        if not listing_id:
+            offer_candidates(m, lead_id, st)
     elif res == "exists":
         send_menu(m, "У вас уже есть активная заявку №%d — риэлтор свяжется, "
                      "новую создавать не нужно." % lead_id)

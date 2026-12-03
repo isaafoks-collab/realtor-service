@@ -126,6 +126,10 @@ class MorningCase(unittest.TestCase):
         self.assertIn("date +%F", text)
         self.assertNotIn("git_push_db", text)
         self.assertIn('-mtime +"$BACKUP_KEEP_DAYS" -delete', text)
+        # Копия не зависит от Telegram: она делается раньше сводки (03.12.2026
+        # сводка упала на недоступном api.telegram.org — копия не создалась).
+        self.assertLess(text.index("db_backup.py listings.db"),
+                        text.index("daily_digest.py\n"))
 
 
 class DraftsCase(unittest.TestCase):

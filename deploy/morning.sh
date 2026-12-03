@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Утренний прогон realtor на VPS (unit realtor-morning.service, таймер 07:00 МСК):
-# parse → daily_digest → копия базы → витрина. Любое падение — сообщение человеку
+# parse → копия базы → daily_digest → витрина. Любое падение — сообщение человеку
 # в Telegram.
 set -u
 cd /opt/realtor-service
@@ -25,16 +25,12 @@ if [ "$rc" -ne 0 ]; then
   exit "$rc"
 fi
 
-$PY daily_digest.py
-rc_digest=$?
-if [ "$rc_digest" -ne 0 ]; then
-  exit "$rc_digest"   # digest сам сообщил человеку
-fi
-
 # Копия базы вместо ночного коммита в git (база в git больше не хранится —
 # Фаза 7). db_backup.py делает WAL-безопасную копию и restore-проверку, копия
 # сжимается (база растёт, диск VPS — 10 ГБ). Не удалось — сообщение человеку,
 # прогон не роняет.
+# Сразу после разбора и до сводки: сводка уходит в Telegram, он с сервера
+# недоступен — 03.12.2026 она уронила прогон, и копия не успела создаться.
 mkdir -p "$BACKUP_DIR"
 backup="$BACKUP_DIR/listings_backup_$(date +%F).sqlite"
 if $PY db_backup.py listings.db "$backup" && gzip -f "$backup"; then
@@ -44,6 +40,12 @@ else
   notify_fail "копия базы не создалась ($backup)"
 fi
 find "$BACKUP_DIR" -name 'listings_backup_????-??-??.sqlite*' -mtime +"$BACKUP_KEEP_DAYS" -delete
+
+$PY daily_digest.py
+rc_digest=$?
+if [ "$rc_digest" -ne 0 ]; then
+  exit "$rc_digest"   # digest сам сообщил человеку
+fi
 
 # Витрина: публикация public-страницы после успешного прогона.
 # Ошибка витрины никогда не роняет утренний прогон.

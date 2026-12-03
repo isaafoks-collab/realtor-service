@@ -1,20 +1,31 @@
 # -*- coding: utf-8 -*-
-"""Тёплые клиенты v1: согласие собственника на звонок риэлтора, карточка лида.
+"""Тёплые клиенты v2: заявка собственника с контактом, карточка лида.
 
 Хранилище: SQLite (WARM_LEADS_DB, по умолчанию warm_leads.db).
 Дубли: у пользователя может быть ровно один необработанный лид.
+Контакт (план B, G1): телефон — только с явного согласия собственника,
+адрес и ссылка на объявление — по желанию.
+Анти-спам: пауза между заявками, окно и порог на одного пользователя.
+Каждая попытка оставить заявку пишется в журнал запросов (без номеров).
 Доставка: лог-файл + (при наличии) отправка прямо из бота (send-колбэк).
-Время нажатия — МСК (UTC+3, летнего перевода нет).
+Время — МСК (UTC+3, летнего перевода нет).
 """
-import json
-import os
-import sqlite3
-import textwrap
 import datetime
+import os
+import re
+import sqlite3
 
 DB_PATH = os.getenv("WARM_LEADS_DB", "warm_leads.db")
 LOG_PATH = os.getenv("WARM_LEADS_LOG", os.path.join("data", "warm_leads_log.txt"))
+REQUEST_LOG_PATH = os.getenv("WARM_LEADS_REQUEST_LOG",
+                             os.path.join("data", "leads_requests.txt"))
 MSK = datetime.timezone(datetime.timedelta(hours=3))
+
+# Анти-спам (так же, как в референсе SamoletPlus): пауза между заявками
+# одного пользователя, окно и порог — сколько заявок за окно он может оставить.
+LEAD_COOLDOWN_SEC = 10 * 60
+SPAM_WINDOW_SEC = 24 * 3600
+SPAM_THRESHOLD = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS leads (
@@ -28,45 +39,149 @@ CREATE TABLE IF NOT EXISTS leads (
     price_wish TEXT,
     deadline TEXT,
     status TEXT NOT NULL DEFAULT 'new',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    contact_phone TEXT,
+    contact_via TEXT,
+    consent_at TEXT,
+    address TEXT,
+    listing_ref TEXT
 )
 """
+
+# Колонки контакта (G1). В базах v1 их нет — _conn добавляет недостающие.
+CONTACT_COLUMNS = (
+    "contact_phone TEXT",   # +7XXXXXXXXXX — только то, что передал собственник
+    "contact_via TEXT",     # telegram — кнопкой «Отправить номер», typed — вручную
+    "consent_at TEXT",      # момент согласия на звонок, МСК, с секундами
+    "address TEXT",
+    "listing_ref TEXT",     # ссылка на объявление в том виде, как её прислали
+)
+
+LEAD_COLUMNS = ("id, user_id, username, city, rooms, area, floor, price_wish, "
+                "deadline, status, created_at, contact_phone, contact_via, "
+                "consent_at, address, listing_ref")
+
+
+def normalize_phone(text):
+    """'+7 (916) 123-45-67', '8 916 123-45-67', '9161234567' -> '+79161234567'.
+    Не номер (цифр мало или много) -> None."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    digits = re.sub(r"\D", "", raw)
+    if raw.startswith("+"):
+        if digits.startswith("7"):
+            return "+7" + digits[1:] if len(digits) == 11 else None
+        return "+" + digits if 8 <= len(digits) <= 15 else None
+    if len(digits) == 11 and digits[0] in "78":
+        return "+7" + digits[1:]
+    if len(digits) == 10:
+        return "+7" + digits
+    return None
+
+
+def format_phone(phone):
+    """'+79161234567' -> '+7 916 123-45-67'; прочее — как есть."""
+    digits = (phone or "").lstrip("+")
+    if phone and phone.startswith("+7") and len(digits) == 11:
+        return "+7 %s %s-%s-%s" % (digits[1:4], digits[4:7], digits[7:9], digits[9:11])
+    return phone
 
 
 def _conn(path):
     conn = sqlite3.connect(path)
     conn.execute(_SCHEMA)
+    cols = [row[1] for row in conn.execute("PRAGMA table_info(leads)")]
+    for decl in CONTACT_COLUMNS:
+        if decl.split()[0] not in cols:
+            conn.execute("ALTER TABLE leads ADD COLUMN %s" % decl)
+    conn.commit()
     return conn
 
 
-def save_lead(user_id, payload, db_path=None):
+def _log_request(path, user_id, outcome, lead_id, now):
+    """Журнал запросов: кто, когда, с каким итогом. Ошибка записи не должна
+    мешать оставить заявку."""
+    try:
+        path = path or REQUEST_LOG_PATH
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("%s user=%s outcome=%s lead=%s\n" % (
+                now.isoformat(timespec="seconds"), user_id, outcome,
+                lead_id if lead_id is not None else "-"))
+    except OSError:
+        pass
+
+
+def log_view(viewer, lead_ids, path=None):
+    """Кто смотрел карточки с контактами (каждое раскрытие — строка)."""
+    now = datetime.datetime.now(MSK)
+    for lead_id in lead_ids or []:
+        _log_request(path, viewer, "view", lead_id, now)
+
+
+def save_lead(user_id, payload, db_path=None, request_log=None):
+    """-> (результат, id лида | None). Результат: new | exists | cooldown |
+    spam. Телефон без согласия не сохраняется — ValueError."""
     path = db_path or DB_PATH
     now = payload.get("now") or datetime.datetime.now(MSK)
+    phone = payload.get("contact_phone")
+    consent_at = payload.get("consent_at")
+    if phone and not consent_at:
+        _log_request(request_log, user_id, "no_consent", None, now)
+        raise ValueError("телефон сохраняется только с согласием собственника")
     created_at = now.isoformat(timespec="minutes")
-    username = payload.get("username")
-    city = payload.get("city")
-    rooms = payload.get("rooms")
-    area = payload.get("area")
-    floor = payload.get("floor")
-    price_wish = payload.get("price_wish")
-    deadline = payload.get("deadline")
     conn = _conn(path)
     try:
         row = conn.execute(
-            "SELECT id, status FROM leads WHERE user_id=? AND status='new'",
+            "SELECT id FROM leads WHERE user_id=? AND status='new'",
             (user_id,)).fetchone()
         if row:
-            return "exists", row[0]
-        cur = conn.execute(
-            "INSERT INTO leads (user_id, username, city, rooms, area, floor, "
-            "price_wish, deadline, status, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,'new',?)",
-            (user_id, username, city, rooms, area, floor, price_wish,
-             deadline, created_at))
-        conn.commit()
-        return "new", cur.lastrowid
+            outcome = "exists", row[0]
+        else:
+            verdict = _spam_verdict(conn, user_id, now)
+            if verdict:
+                outcome = verdict, None
+            else:
+                cur = conn.execute(
+                    "INSERT INTO leads (user_id, username, city, rooms, area, "
+                    "floor, price_wish, deadline, status, created_at, "
+                    "contact_phone, contact_via, consent_at, address, "
+                    "listing_ref) VALUES (?,?,?,?,?,?,?,?,'new',?,?,?,?,?,?)",
+                    (user_id, payload.get("username"), payload.get("city"),
+                     payload.get("rooms"), payload.get("area"),
+                     payload.get("floor"), payload.get("price_wish"),
+                     payload.get("deadline"), created_at, phone,
+                     payload.get("contact_via") if phone else None,
+                     consent_at, payload.get("address"),
+                     payload.get("listing_ref")))
+                conn.commit()
+                outcome = "new", cur.lastrowid
     finally:
         conn.close()
+    _log_request(request_log, user_id, outcome[0], outcome[1], now)
+    return outcome
+
+
+def _spam_verdict(conn, user_id, now):
+    """'cooldown' | 'spam' | None — по прежним заявкам этого пользователя."""
+    recent = []
+    for (created_at,) in conn.execute(
+            "SELECT created_at FROM leads WHERE user_id=? ORDER BY id",
+            (user_id,)):
+        try:
+            moment = datetime.datetime.fromisoformat(created_at)
+        except ValueError:
+            continue
+        if (now - moment).total_seconds() <= SPAM_WINDOW_SEC:
+            recent.append(moment)
+    if not recent:
+        return None
+    if (now - max(recent)).total_seconds() < LEAD_COOLDOWN_SEC:
+        return "cooldown"
+    if len(recent) >= SPAM_THRESHOLD:
+        return "spam"
+    return None
 
 
 def get_lead(user_id, db_path=None):
@@ -74,9 +189,8 @@ def get_lead(user_id, db_path=None):
     conn = _conn(path)
     try:
         row = conn.execute(
-            "SELECT id, username, city, rooms, area, floor, price_wish, "
-            "deadline, status, created_at FROM leads "
-            "WHERE user_id=? ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+            "SELECT %s FROM leads WHERE user_id=? ORDER BY id DESC LIMIT 1"
+            % LEAD_COLUMNS, (user_id,)).fetchone()
     finally:
         conn.close()
     if not row:
@@ -85,11 +199,13 @@ def get_lead(user_id, db_path=None):
 
 
 def build_card(row, ref=None):
-    """row: (id, username, city, rooms, area, floor, price_wish, deadline,
-             status, created_at-iso).
+    """row — строка LEAD_COLUMNS: (id, user_id, username, city, rooms, area,
+    floor, price_wish, deadline, status, created_at-iso, contact_phone,
+    contact_via, consent_at, address, listing_ref).
     ref: текущее время МСК (по умолчанию — сейчас)."""
-    (_id, _username, city, rooms, area, floor,
-     price_wish, deadline, _status, created_at) = row
+    (_id, _user_id, _username, city, rooms, area, floor,
+     price_wish, deadline, _status, created_at) = row[:11]
+    phone, via, consent_at, address, listing_ref = row[11:16]
     ref = ref or datetime.datetime.now(MSK)
     created = datetime.datetime.fromisoformat(created_at)
     parts = []
@@ -105,10 +221,20 @@ def build_card(row, ref=None):
     lines = ["Собственник: согласен на звонок риэлтора"]
     if obj:
         lines.append("Объект: %s" % obj)
+    if address:
+        lines.append("Адрес: %s" % address)
+    if listing_ref:
+        lines.append("Объявление: %s" % listing_ref)
     if price_wish:
         lines.append("Ожидаемая цена: %s" % price_wish)
     if deadline:
         lines.append("Срок: продам в %s" % deadline)
+    if phone:
+        how = {"telegram": "кнопкой Telegram", "typed": "вручную"}.get(via, "")
+        consent = "согласие %s" % _when(consent_at) if consent_at \
+            else "согласие не зафиксировано"
+        lines.append("Телефон: %s — передал сам%s, %s" % (
+            format_phone(phone), " (%s)" % how if how else "", consent))
     hhmm = created.strftime("%H:%M")
     if created.date() == ref.date():
         mark = "сегодня"
@@ -118,6 +244,15 @@ def build_card(row, ref=None):
         mark = created.strftime("%d.%m")
     lines.append("Готовность: сам нажал «нужна помощь» %s в %s" % (mark, hhmm))
     return "\n".join(lines)
+
+
+def _when(iso_text):
+    """'2026-12-03T06:30:00+03:00' -> '03.12 в 06:30'."""
+    try:
+        moment = datetime.datetime.fromisoformat(iso_text)
+    except (TypeError, ValueError):
+        return str(iso_text)
+    return "%s в %s" % (moment.strftime("%d.%m"), moment.strftime("%H:%M"))
 
 
 def mark_handled(user_id, db_path=None):
@@ -146,10 +281,8 @@ def list_leads(status="new", limit=10, db_path=None):
     conn = _conn(path)
     try:
         return conn.execute(
-            "SELECT id, user_id, username, city, rooms, area, floor, "
-            "price_wish, deadline, status, created_at FROM leads "
-            "WHERE status=? ORDER BY id DESC LIMIT ?", (status, limit)
-        ).fetchall()
+            "SELECT %s FROM leads WHERE status=? ORDER BY id DESC LIMIT ?"
+            % LEAD_COLUMNS, (status, limit)).fetchall()
     finally:
         conn.close()
 

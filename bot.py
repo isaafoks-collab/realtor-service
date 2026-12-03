@@ -1,6 +1,6 @@
 ﻿# -*- coding: utf-8 -*-
 """Бот «Прямо» v4 — меню всегда на экране, шаги с подсказками, старт всё сбрасывает."""
-import os, time, sqlite3
+import os, time, sqlite3, datetime
 import telebot
 from telebot import types
 from access import grant, has_access
@@ -13,6 +13,18 @@ ROLE = os.getenv("BOT_ROLE", "realtor")  # realtor | owners
 REALTOR_CHAT_ID = os.getenv("REALTOR_CHAT_ID")
 HELP_BTN = "🛠 Нужна помощь риэлтору"
 DEADLINES = ["ближайшие 1–3 месяца", "3–6 месяцев", "6–12 месяцев", "больше года"]
+
+# Заявка собственника с контактом (план B, G1): телефон — кнопкой Telegram
+# или вручную, адрес и ссылка на объявление — по желанию, согласие отдельным
+# шагом. SKIP_WORDS — «не хочу указывать» на любом необязательном шаге.
+PHONE_ASK = ("Чтобы риэлтор мог позвонить, отправьте номер кнопкой "
+             "«📱 Отправить номер» — или введите вручную.")
+PHONE_SHARE = "📱 Отправить номер"
+PHONE_TYPE = "✍️ Ввести номер вручную"
+PHONE_SKIP = "⏭ Без номера"
+CONSENT_BTN = "✅ Передаю номер"
+CONSENT_EDIT = "✏️ Изменить номер"
+SKIP_WORDS = ("нет", "не указывать", "пропустить")
 
 def full_cities_in_region(region):
     """Все города региона: сначала те, где есть данные, затем весь справочник."""
@@ -94,6 +106,48 @@ def consent_kb():
     kb = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
     kb.row("✅ Согласен")
     return kb
+
+
+def phone_kb():
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
+    kb.row(types.KeyboardButton(PHONE_SHARE, request_contact=True))
+    kb.row(PHONE_TYPE, PHONE_SKIP)
+    return kb
+
+
+def consent_phone_kb():
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
+    kb.row(CONSENT_BTN)
+    kb.row(CONSENT_EDIT)
+    return kb
+
+
+def is_skip(text):
+    return (text or "").strip().lower() in SKIP_WORDS
+
+
+def realtor_gate(m):
+    """Заявки с телефонами собственников — только риэлтору: чат
+    REALTOR_CHAT_ID в realtor-боте. В owners-боте и чужих чатах — отказ."""
+    allowed = (ROLE == "realtor" and REALTOR_CHAT_ID
+               and str(m.chat.id) == str(REALTOR_CHAT_ID).strip())
+    if not allowed:
+        bot.send_message(m.chat.id, "Заявки доступны только риэлтору.")
+    return bool(allowed)
+
+
+def validate_setup(role=None, env=None):
+    """Проверка конфигурации перед стартом: что помешает работе. Пустой
+    список — всё на месте."""
+    role = role or ROLE
+    env = os.environ if env is None else env
+    problems = []
+    if role == "owners" and not env.get("REALTOR_CHAT_ID"):
+        problems.append("REALTOR_CHAT_ID не задан: заявки собственников "
+                        "останутся только в логе, риэлтор их не увидит")
+    if not env.get("FREE_CODE"):
+        problems.append("FREE_CODE не задан: действует код доступа из исходников")
+    return problems
 
 
 def menu_kb():
@@ -262,6 +316,8 @@ def access_cmd(m):
 
 @bot.message_handler(commands=["лиды", "leads"])
 def leads_cmd(m):
+    if not realtor_gate(m):
+        return
     rows = warm_leads.list_leads()
     if not rows:
         bot.send_message(m.chat.id, "Новых заявок нет.", reply_markup=menu_kb())
@@ -273,6 +329,70 @@ def leads_cmd(m):
         kb.row("✅ Обработать №%d" % row[0])
     kb.row("🔄 Начать сначала")
     bot.send_message(m.chat.id, "Новых заявок: %d" % len(rows), reply_markup=kb)
+    # каждое раскрытие контактов — в журнал запросов
+    warm_leads.log_view(m.chat.id, [row[0] for row in rows])
+
+
+def ask_address(m, st):
+    st["step"] = "hlp_address"; st["ts"] = time.time()
+    bot.send_message(m.chat.id,
+        "Адрес квартиры? Например: ул. Ленина, 5, кв. 12. Или «нет», чтобы не указывать.",
+        reply_markup=types.ReplyKeyboardRemove())
+
+
+def take_phone(m, st, raw, via):
+    st["h_phone"] = warm_leads.normalize_phone(raw)
+    st["h_phone_via"] = via
+    ask_address(m, st)
+
+
+def ask_consent(m, st):
+    st["step"] = "hlp_consent"; st["ts"] = time.time()
+    bot.send_message(m.chat.id,
+        "Подтвердите передачу номера:\n\n"
+        "«Передаю номер %s риэлтору „Прямо“ для звонка по моему объекту»\n\n"
+        "Риэлтор позвонит по этому номеру только про ваш объект."
+        % warm_leads.format_phone(st.get("h_phone")),
+        reply_markup=consent_phone_kb())
+
+
+def finish_lead(m, st):
+    payload = {
+        "username": m.from_user.username,
+        "city": st.get("h_city"), "rooms": st.get("h_rooms"),
+        "area": st.get("h_area"), "floor": st.get("h_floor"),
+        "price_wish": st.get("h_price"), "deadline": st.get("h_deadline"),
+        "contact_phone": st.get("h_phone"), "contact_via": st.get("h_phone_via"),
+        "consent_at": st.get("h_consent_at"),
+        "address": st.get("h_address"), "listing_ref": st.get("h_ref"),
+    }
+    res, lead_id = warm_leads.save_lead(m.from_user.id, payload)
+    if res == "new":
+        send_menu(m, "Отлично, принёс заявку №%d. Если риэлтор не позвонил — "
+                     "нажмите ещё раз." % lead_id)
+        _, card = warm_leads.get_lead(m.from_user.id)
+        warm_leads.deliver(card, send=(
+            lambda c: bot.send_message(REALTOR_CHAT_ID, c)
+        ) if REALTOR_CHAT_ID else None)
+    elif res == "exists":
+        send_menu(m, "У вас уже есть активная заявку №%d — риэлтор свяжется, "
+                     "новую создавать не нужно." % lead_id)
+    elif res == "cooldown":
+        send_menu(m, "Заявка уже принята — риэлтор свяжется с вами. Новую можно "
+                     "оставить через %d минут." % max(1, warm_leads.LEAD_COOLDOWN_SEC // 60))
+    else:
+        send_menu(m, "Слишком много заявок подряд. Риэлтор уже видит предыдущие — "
+                     "напишите, пожалуйста, завтра.")
+
+
+@bot.message_handler(content_types=["contact"])
+def shared_contact(m):
+    st = state.setdefault(m.chat.id, {})
+    if st.get("step") != "hlp_phone" or not m.contact or not m.contact.phone_number:
+        send_menu(m, "Не понял сообщение 🙂 Выберите кнопку из меню внизу — "
+                     "или «🔄 Начать сначала», чтобы начать подбор с нуля.")
+        return
+    take_phone(m, st, m.contact.phone_number, "telegram")
 
 
 @bot.message_handler(func=lambda m: True)
@@ -313,6 +433,8 @@ def flow(m):
             reply_markup=types.ReplyKeyboardRemove())
         return
     if text.startswith("✅ Обработать №"):
+        if not realtor_gate(m):
+            return
         try:
             ok = warm_leads.mark_handled_id(int(text[len("✅ Обработать №"):]))
         except ValueError:
@@ -513,23 +635,75 @@ def flow(m):
         return
 
     if step == "hlp_deadline":
-        deadline = text if text in DEADLINES else "ближайшие 1–3 месяца"
-        payload = {
-            "username": m.from_user.username,
-            "city": st.get("h_city"), "rooms": st.get("h_rooms"),
-            "area": st.get("h_area"), "floor": st.get("h_floor"),
-            "price_wish": st.get("h_price"), "deadline": deadline,
-        }
-        res, lead_id = warm_leads.save_lead(m.from_user.id, payload)
-        send_menu(m, "Отлично, принёс заявку №%d. Если риэлтор не позвонил — "
-                     "нажмите ещё раз." % lead_id if res == "new" else
-                 "У вас уже есть активная заявка №%d — риэлтор свяжется, "
-                 "новую создавать не нужно." % lead_id)
-        if res == "new":
-            _, card = warm_leads.get_lead(m.from_user.id)
-            warm_leads.deliver(card, send=(
-                lambda c: bot.send_message(REALTOR_CHAT_ID, c)
-            ) if REALTOR_CHAT_ID else None)
+        st["h_deadline"] = text if text in DEADLINES else "ближайшие 1–3 месяца"
+        st["step"] = "hlp_phone"; st["ts"] = time.time()
+        bot.send_message(m.chat.id, PHONE_ASK, reply_markup=phone_kb())
+        return
+
+    if step == "hlp_phone":
+        if text == PHONE_TYPE:
+            st["step"] = "hlp_phone_typed"; st["ts"] = time.time()
+            bot.send_message(m.chat.id,
+                "Напишите номер одной строкой, например: +7 916 123-45-67. "
+                "Или «нет», чтобы не указывать.",
+                reply_markup=types.ReplyKeyboardRemove())
+        elif text == PHONE_SKIP:
+            st["h_phone"] = None
+            ask_address(m, st)
+        elif warm_leads.normalize_phone(text):
+            take_phone(m, st, text, "typed")
+        else:
+            bot.send_message(m.chat.id, "Не понял номер 🙂 Нажмите кнопку выше "
+                            "или напишите номер цифрами.", reply_markup=phone_kb())
+        return
+
+    if step == "hlp_phone_typed":
+        if is_skip(text):
+            st["h_phone"] = None
+            ask_address(m, st)
+            return
+        phone = warm_leads.normalize_phone(text)
+        if not phone:
+            bot.send_message(m.chat.id, "Не похоже на номер. Пример: +7 916 123-45-67. "
+                            "Или «нет», чтобы не указывать.")
+            return
+        take_phone(m, st, phone, "typed")
+        return
+
+    if step == "hlp_address":
+        st["h_address"] = None if is_skip(text) else text[:200]
+        st["step"] = "hlp_link"; st["ts"] = time.time()
+        bot.send_message(m.chat.id,
+            "Есть объявление на ЦИАН или Яндекс.Недвижимости? Пришлите ссылку — "
+            "риэлтор увидит карточку. Или «нет».",
+            reply_markup=pairs_kb(["нет"]))
+        return
+
+    if step == "hlp_link":
+        ref = None if is_skip(text) else text.strip()
+        if ref and not ref.lower().startswith(("http://", "https://")):
+            bot.send_message(m.chat.id, "Нужна ссылка на объявление — начинается "
+                            "с https://. Или «нет».", reply_markup=pairs_kb(["нет"]))
+            return
+        st["h_ref"] = ref[:500] if ref else None
+        # без телефона согласие не нужно — звонить не по чему
+        if st.get("h_phone"):
+            ask_consent(m, st)
+        else:
+            finish_lead(m, st)
+        return
+
+    if step == "hlp_consent":
+        if text == CONSENT_BTN:
+            st["h_consent_at"] = datetime.datetime.now(
+                warm_leads.MSK).isoformat(timespec="seconds")
+            finish_lead(m, st)
+        elif text == CONSENT_EDIT:
+            st.pop("h_phone", None)
+            st["step"] = "hlp_phone"; st["ts"] = time.time()
+            bot.send_message(m.chat.id, PHONE_ASK, reply_markup=phone_kb())
+        else:
+            ask_consent(m, st)
         return
 
     # шаг done и все прочие: неизвестный текст — подсказка
@@ -538,5 +712,7 @@ def flow(m):
 
 
 if __name__ == "__main__":
+    for problem in validate_setup():
+        print("[ВАЖНО] %s" % problem)
     print("Бот запущен. Ctrl+C — остановка.")
     bot.infinity_polling()

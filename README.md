@@ -6,9 +6,12 @@ Python 3.11+, зависимости: `pip install -r requirements.txt`
 
 ## Быстрый старт
 1. Токены — только из переменных окружения:
-   `setx BOT_TOKEN "..."`, `setx BOT_TOKEN_OWNERS "..."` (или высокий
-   локальный файл `токены.txt`, который в git не попадает — его тихо
-   читают start*.bat).
+   `setx BOT_TOKEN "..."`, `setx BOT_TOKEN_OWNERS "..."` (или локальный
+   файл `токены.txt`, который в git не попадает — его тихо читают start*.bat).
+   Код доступа — `FREE_CODE` тем же способом: кода «по умолчанию» нет,
+   без него вход по коду закрыт и в боте, и в Mini App.
+   `REALTOR_CHAT_ID` — chat id риэлтора: отправьте realtor-боту `/id`
+   и впишите ответ в `токены.txt`.
 2. Оркестратор: `python orchestrator.py <режим>` — режимы:
    `setup` (requirements), `test` (unittest), `parse` (полный сбор:
    parser_cian → parser_yandex → json_to_db → owner_check),
@@ -109,5 +112,17 @@ Python 3.11+, зависимости: `pip install -r requirements.txt`
 - Токены только в переменных окружения, в репозиторий не попадают
   (`.gitignore` покрывает `токены.txt`).
 - Токены в GitHub Actions — через Secrets (`BOT_TOKEN`,
-  `BOT_TOKEN_OWNERS`); не печатать их в логи.
-- Репозиторий Private.
+  `BOT_TOKEN_OWNERS`, `FREE_CODE`); не печатать их в логи. Текст ошибки
+  перед журналом проходит через `redact.py`: токен в адресе запроса
+  (`/bot<id>:<токен>/…`, `https://user:token@…`) заменяется на `<скрыт>`.
+- Репозиторий публичный: секреты — только в Secrets и в `токены.txt`.
+
+## Workflows (GitHub Actions)
+- `deploy-vps` — push в `main` по кодовым путям → деплой на VPS.
+- `site-check` — каждые 30 минут проверяет сайт снаружи, без секретов:
+  `/health`, `/healthz` (база на месте, свежесть данных), `/api/search`,
+  `/app`, переход с HTTP на HTTPS. Красный прогон — письмо от GitHub.
+- `vps-diag` — ручная диагностика сервера (вход по ключу `VPS_SSH_KEY`).
+- `daily-parse` и `watchdog-db` удалены 03.12.2026: первый парсил ЦИАН с
+  адресов GitHub (там пусто — красный всегда), второй следил за базой в git,
+  а её там нет. Витрину в `gh-pages` публикует утренний прогон на VPS.

@@ -9,6 +9,7 @@ on:
       - "parser_cian.py"
       - "parser_yandex.py"
       - "jsonstore.py"
+      - "redact.py"
       - "json_to_db.py"
       - "owner_check.py"
       - "httpclient.py"
@@ -106,13 +107,18 @@ jobs:
           REALTOR_CHAT_ID: ${{ secrets.REALTOR_CHAT_ID }}
           # секрет называется REPO_TOKEN; в env-файле каноничное имя
           GITHUB_REPO_TOKEN: ${{ secrets.GITHUB_REPO_TOKEN || secrets.REPO_TOKEN }}
+          # код доступа к Mini App и к боту. Кода «по умолчанию» в исходниках
+          # нет: пустой секрет = вход по коду закрыт
+          FREE_CODE: ${{ secrets.FREE_CODE }}
         run: |
           cat > /tmp/realtor.env <<EOF
           BOT_TOKEN=$BOT_TOKEN
           BOT_TOKEN_OWNERS=$BOT_TOKEN_OWNERS
           REALTOR_CHAT_ID=$REALTOR_CHAT_ID
           GITHUB_REPO_TOKEN=$GITHUB_REPO_TOKEN
+          FREE_CODE=$FREE_CODE
           EOF
+          chmod 600 /tmp/realtor.env
           rsync -az -e "$SSHK" /tmp/realtor.env "$DEPLOY_USER@$DEPLOY_HOST:/tmp/realtor.env"
           rm /tmp/realtor.env
 

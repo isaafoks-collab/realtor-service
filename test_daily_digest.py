@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Тесты daily_digest (план 2026-11-10-daily-digest-telegram, 6 тестов)."""
+import contextlib
 import datetime
+import io
 import os
 import sqlite3
 import tempfile
@@ -125,6 +127,40 @@ class TestSendFail(unittest.TestCase):
                 "SELECT COUNT(*) FROM listings WHERE sent_at IS NOT NULL"
             ).fetchone()[0]
             self.assertEqual(n, 0)
+        finally:
+            daily_digest.BOT_TOKEN, daily_digest.CHAT_ID = old_tok, old_chat
+            daily_digest.DB_PATH, daily_digest.send_text, \
+                daily_digest.send_fallback = old_db, old_send, old_fb
+            conn.close()
+            os.remove(path)
+
+    def test_failure_text_goes_to_log_and_telegram_without_token(self):
+        # 03.12.2026: requests печатает адрес запроса с токеном бота; текст
+        # уходил в journalctl и в чат. Теперь — с маской.
+        old_tok, old_chat = daily_digest.BOT_TOKEN, daily_digest.CHAT_ID
+        daily_digest.BOT_TOKEN, daily_digest.CHAT_ID = "tok", "chat"
+        conn, path = temp_db()
+        insert_listing(conn, "https://cian.ru/fail")
+        old_db, old_send, old_fb = (daily_digest.DB_PATH,
+                                    daily_digest.send_text,
+                                    daily_digest.send_fallback)
+        daily_digest.DB_PATH = path
+        tail = "".join(chr(ord("A") + i % 26) for i in range(35))
+        token = "123456789:" + tail
+        daily_digest.send_text = lambda text: (_ for _ in ()).throw(
+            ConnectionError("Max retries exceeded with url: /bot%s/sendMessage"
+                            % token))
+        fallbacks = []
+        daily_digest.send_fallback = lambda text: fallbacks.append(text)
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(daily_digest.main([]), 1)
+            self.assertEqual(len(fallbacks), 1)
+            for text in (buf.getvalue(), fallbacks[0]):
+                self.assertNotIn(token, text)
+                self.assertIn("<скрыт>", text)
+                self.assertIn("ConnectionError", text)
         finally:
             daily_digest.BOT_TOKEN, daily_digest.CHAT_ID = old_tok, old_chat
             daily_digest.DB_PATH, daily_digest.send_text, \

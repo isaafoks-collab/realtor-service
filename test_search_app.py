@@ -5,12 +5,14 @@
 Запуск: python -m unittest test_search_app -v
 """
 import json
+import datetime
 import os
 import shutil
 import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -394,6 +396,36 @@ class TestHttp(unittest.TestCase):
         self.assertEqual(payload["status"], "ok")
         self.assertEqual(payload["listings"], 1)
         self.assertIn(payload["journal_mode"], ("wal", "memory", "delete"))
+        # наружная проверка (workflow site-check): свежесть базы и возраст копии
+        self.assertIn("fresh_min", payload)
+        self.assertIsNone(payload["backup_age_h"])   # папки backups/ рядом нет
+
+    def test_healthz_reports_freshness_and_backup_age(self):
+        backups = os.path.join(self.tmp, "backups")
+        os.makedirs(backups, exist_ok=True)
+        copy = os.path.join(backups, "listings_backup_2026-12-03.sqlite.gz")
+        path = os.path.join(self.tmp, "absent.db")
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE listings SET last_seen=?",
+                     (datetime.datetime.now(datetime.timezone.utc).isoformat(),))
+        conn.commit()
+        conn.close()
+        try:
+            with open(copy, "wb") as handle:
+                handle.write(b"copy")
+            url = "http://127.0.0.1:%d/healthz" % self.port
+            with urllib.request.urlopen(url, timeout=10) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            self.assertLess(payload["backup_age_h"], 1)
+            self.assertEqual(payload["fresh_min"], 0.0)
+            # старая копия = утренний прогон не работает: возраст честный
+            stale = time.time() - 48 * 3600
+            os.utime(copy, (stale, stale))
+            self.assertAlmostEqual(webapp.backup_age_hours(path), 48.0, delta=0.1)
+            self.assertIsNone(webapp.backup_age_hours(
+                os.path.join(self.tmp, "no-such-dir", "listings.db")))
+        finally:
+            shutil.rmtree(backups, ignore_errors=True)
 
     def test_healthz_missing_db(self):
         original = webapp.Handler.db_path

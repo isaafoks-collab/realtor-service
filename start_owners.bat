@@ -18,6 +18,8 @@ if not defined BOT_TOKEN_OWNERS (
 set "BOT_TOKEN=%BOT_TOKEN_OWNERS%"
 set "BOT_TOKEN_OWNERS="
 set "SECOND_TOKEN="
+rem Rol owners: v meny knopka "Nuzhna pomoshch rieloru" (zayavka sobstvennika).
+set "BOT_ROLE=owners"
 cd /d "%~dp0"
 python bot.py
 echo.

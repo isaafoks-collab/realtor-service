@@ -3,7 +3,7 @@
 import os, time, sqlite3, datetime
 import telebot
 from telebot import types
-from access import grant, has_access
+from access import grant, has_access, free_code
 from geo import REGION_CITIES
 import warm_leads
 import lead_link
@@ -37,12 +37,20 @@ def full_cities_in_region(region):
     return out
 
 TOKEN = os.getenv("BOT_TOKEN")
+if ROLE == "owners" and os.getenv("BOT_TOKEN_OWNERS"):
+    # owners-боту — токен собственников: один файл секретов на сервере
+    # (/etc/realtor/env) кормит оба бота
+    TOKEN = os.getenv("BOT_TOKEN_OWNERS")
 if not TOKEN:
     raise SystemExit(
         "Не задана переменная окружения BOT_TOKEN.\n"
         "Задайте её перед запуском (см. README): setx BOT_TOKEN \"...\" "
         "или запускайте через start*.bat.")
-FREE_CODE = os.getenv("FREE_CODE", "PRYMO-2026")
+# Код доступа — только из окружения FREE_CODE. Не задан -> None: ввод кода
+# закрыт и в боте, и в Mini App (access.free_code).
+FREE_CODE = free_code()
+CODE_DISABLED = ("🔑 Ввод кода отключён: код доступа не задан (FREE_CODE). "
+                 "Обратитесь к администратору.")
 DB = os.getenv("LISTINGS_DB", "listings.db")
 bot = telebot.TeleBot(TOKEN)
 bot.send_message = Notifier().wrap(bot.send_message)
@@ -143,11 +151,14 @@ def validate_setup(role=None, env=None):
     role = role or ROLE
     env = os.environ if env is None else env
     problems = []
-    if role == "owners" and not env.get("REALTOR_CHAT_ID"):
-        problems.append("REALTOR_CHAT_ID не задан: заявки собственников "
-                        "останутся только в логе, риэлтор их не увидит")
     if not env.get("FREE_CODE"):
-        problems.append("FREE_CODE не задан: действует код доступа из исходников")
+        problems.append("FREE_CODE не задан: вход по коду закрыт (бот и Mini App)")
+    if not env.get("REALTOR_CHAT_ID"):
+        problems.append(
+            "REALTOR_CHAT_ID не задан: %s" % (
+                "заявки собственников останутся только в логе, риэлтор их не увидит"
+                if role == "owners" else
+                "команда /лиды будет отказывать — отправьте боту /id и впишите chat id"))
     return problems
 
 
@@ -300,19 +311,36 @@ def podbor_cmd(m):
         send_menu(m, "Сначала выберите регион — нажмите «🔍 Подбор жилья».")
 
 
-@bot.message_handler(commands=["доступ", "access"])
-def access_cmd(m):
-    parts = (m.text or "").split(maxsplit=1)
-    if len(parts) < 2:
-        bot.send_message(m.chat.id, "🔑 Отправьте код одной строкой: «🔑 Ввести код» в меню, затем сам код.")
+def grant_code(m, code):
+    """Вечный доступ по коду. Код доступа не задан — честно отказываем."""
+    if not FREE_CODE:
+        send_menu(m, CODE_DISABLED)
         return
-    res = grant(m.from_user.id, parts[1], FREE_CODE)
+    res = grant(m.from_user.id, code, FREE_CODE)
     if res == "ok":
         send_menu(m, "✅ Готово! Доступ выдан — он вечный. Жмите «🔍 Подбор жилья».")
     elif res == "again":
         send_menu(m, "У вас уже есть вечный доступ. Жмите «🔍 Подбор жилья».")
     else:
         send_menu(m, "Код не подошёл. Доступ персональный, выдаётся по приглашению.")
+
+
+@bot.message_handler(commands=["доступ", "access"])
+def access_cmd(m):
+    parts = (m.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        bot.send_message(m.chat.id, "🔑 Отправьте код одной строкой: «🔑 Ввести код» в меню, затем сам код.")
+        return
+    grant_code(m, parts[1])
+
+
+@bot.message_handler(commands=["id"])
+def id_cmd(m):
+    """Chat id нужен для REALTOR_CHAT_ID — без него заявки в боте недоступны."""
+    bot.send_message(m.chat.id,
+        "Ваш chat id: %s\n\nЧтобы видеть заявки в реалтор-боте, впишите его в "
+        "REALTOR_CHAT_ID — там же, где задан BOT_TOKEN, — и перезапустите бота."
+        % m.chat.id, reply_markup=menu_kb())
 
 
 @bot.message_handler(commands=["лиды", "leads"])
@@ -520,6 +548,9 @@ def flow(m):
     if text == "❓ Вопросы и ответы":
         show_faq(m); return
     if text == "🔑 Ввести код":
+        if not FREE_CODE:
+            send_menu(m, CODE_DISABLED)
+            return
         st.clear(); st["step"] = "code"; st["ts"] = time.time()
         bot.send_message(m.chat.id,
             "🔑 Отправьте код доступа одной строкой. Его выдают по приглашению.",
@@ -562,13 +593,7 @@ def flow(m):
         return
 
     if step == "code":
-        res = grant(m.from_user.id, text, FREE_CODE)
-        if res == "ok":
-            send_menu(m, "✅ Готово! Доступ выдан — он вечный. Жмите «🔍 Подбор жилья».")
-        elif res == "again":
-            send_menu(m, "У вас уже есть вечный доступ. Жмите «🔍 Подбор жилья».")
-        else:
-            send_menu(m, "Код не подошёл. Доступ персональный, выдаётся по приглашению.")
+        grant_code(m, text)
         return
 
     if step == "region":
@@ -807,5 +832,5 @@ def flow(m):
 if __name__ == "__main__":
     for problem in validate_setup():
         print("[ВАЖНО] %s" % problem)
-    print("Бот запущен. Ctrl+C — остановка.")
+    print("Бот запущен (роль: %s). Ctrl+C — остановка." % ROLE)
     bot.infinity_polling()

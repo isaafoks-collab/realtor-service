@@ -5,6 +5,13 @@ import datetime
 
 DB_PATH = os.getenv("ACCESS_DB", "access.db")
 
+def free_code():
+    """Код доступа из окружения FREE_CODE. Не задан -> None: вход по коду
+    закрыт. Кода «по умолчанию» из исходников больше нет (03.12.2026): в боте
+    и в Mini App он был разным, и оба лежали в открытом коде."""
+    code = (os.getenv("FREE_CODE") or "").strip()
+    return code or None
+
 def _conn():
     conn = sqlite3.connect(DB_PATH)
     conn.execute(

@@ -25,6 +25,8 @@ if not defined BOT_TOKEN_OWNERS (
 )
 set "BOT_TOKEN=%BOT_TOKEN_OWNERS%"
 set "BOT_TOKEN_OWNERS="
+rem Vtoroi bot - dlya sobstvennikov: rol owners (pervyi uzhe nasledoval realtor).
+set "BOT_ROLE=owners"
 start "PRAYMO - dlya sobstvennikov" cmd /k "cd /d "%~dp0" && python bot.py"
 echo.
 echo Oba bota zapushcheny v otdelnyh oknah.

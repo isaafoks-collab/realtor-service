@@ -369,5 +369,43 @@ class SessionExpiryCase(unittest.TestCase):
         self.assertEqual(status, 200)
 
 
+class CodeDisabledCase(unittest.TestCase):
+    """03.12.2026: кода «по умолчанию» в исходниках нет. Пока FREE_CODE не
+    задан, вход по коду закрыт — честным отказом, а не «принимается любой»."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="miniapp_nocode_")
+        self.db = os.path.join(self.tmp, "listings.db")
+        conn = sqlite3.connect(self.db)
+        db_schema.ensure(conn)
+        conn.close()
+        self.old_access_db, self.old_access_log = access.DB_PATH, os.environ.get("ACCESS_LOG")
+        access.DB_PATH = os.path.join(self.tmp, "access.db")
+        os.environ["ACCESS_LOG"] = os.path.join(self.tmp, "access_log.txt")
+        # FREE_CODE в окружении теста может быть задан — убираем на время
+        self.old_free_code = os.environ.pop("FREE_CODE", None)
+
+    def tearDown(self):
+        access.DB_PATH = self.old_access_db
+        if self.old_access_log is None:
+            os.environ.pop("ACCESS_LOG", None)
+        else:
+            os.environ["ACCESS_LOG"] = self.old_access_log
+        if self.old_free_code is not None:
+            os.environ["FREE_CODE"] = self.old_free_code
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_login_is_refused_until_code_is_set(self):
+        app = miniapp.App(self.db, free_code=None)
+        self.assertIsNone(app.free_code)
+        for code in ("anything", "PRYAMO-2026", ""):
+            status, body, cookie = app.login({"code": code}, "10.0.0.5")
+            self.assertEqual((status, cookie), (403, None), code)
+            self.assertTrue(body["code_disabled"])
+        # предел попыток не тратится: как только код задан, вход открывается
+        app.free_code = CODE
+        self.assertEqual(app.login({"code": CODE}, "10.0.0.5")[0], 200)
+
+
 if __name__ == "__main__":
     unittest.main()

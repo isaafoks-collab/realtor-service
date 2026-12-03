@@ -4,7 +4,7 @@
 #   2) certbot --nginx -d app.example.ru  (сертификат Let's Encrypt, бесплатный);
 #   3) заменить app.example.ru на свой домен;
 #   4) nginx -t && systemctl reload nginx;
-#   5) FREE_CODE задать в /etc/realtor/env (иначе код из исходников);
+#   5) FREE_CODE задать в /etc/realtor/env (иначе вход по коду закрыт);
 #   6) в BotFather: /newapp или меню бота -> URL https://app.example.ru/app.
 #
 # webapp.py слушает 127.0.0.1:8000 (deploy/realtor-webapp.service).

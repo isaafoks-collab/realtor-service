@@ -70,6 +70,26 @@ class TestConvergencePlan(unittest.TestCase):
         self.assertEqual(plan["all"], ["Одинцово", "Москва", "Химки"])
         self.assertEqual(plan["interval"], 3600.0)
 
+    def test_cycle_plan_night_waits_for_interval(self):
+        # 03.12.2026: на VPS полные прогоны шли один за другим всю ночь —
+        # night.every_minutes не применялся. После полного прогона следующий
+        # не раньше чем через час.
+        cfg = {"hot": {"cities": ["Одинцово"], "interval_minutes": 3},
+               "regular": {"cities": ["Химки"], "interval_minutes": 17},
+               "moscow": {"cities": ["Москва"], "interval_minutes": 15},
+               "night": {"every_minutes": 60}}
+        now = datetime(2026, 11, 7, 23, 30, tzinfo=MSK)
+        cities = ("Одинцово", "Москва", "Химки")
+        fresh = {city: now.timestamp() - 10 * 60 for city in cities}
+        self.assertEqual(runner.cycle_plan(cfg, now, fresh, jitter=0.0)["all"], [])
+        old = {city: now.timestamp() - 61 * 60 for city in cities}
+        self.assertEqual(runner.cycle_plan(cfg, now, old, jitter=0.0)["all"],
+                         list(cities))
+        # город ещё ни разу не выходил — полный прогон нужен
+        partly = {"Одинцово": now.timestamp()}
+        self.assertEqual(runner.cycle_plan(cfg, now, partly, jitter=0.0)["all"],
+                         list(cities))
+
 
 class TestMoneyMetrics(unittest.TestCase):
     def test_to_utc_both_formats(self):

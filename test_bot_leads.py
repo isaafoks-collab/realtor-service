@@ -7,6 +7,8 @@ python -m unittest test_bot_leads
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -219,8 +221,60 @@ class FlowCase(unittest.TestCase):
                           "останутся только в логе, риэлтор их не увидит"])
         self.assertEqual(bot.validate_setup(
             "owners", {"FREE_CODE": "X", "REALTOR_CHAT_ID": "1"}), [])
-        self.assertEqual(bot.validate_setup("realtor", {}),
-                         ["FREE_CODE не задан: действует код доступа из исходников"])
+        # без кода доступа вход закрыт и в боте, и в Mini App (кода «по
+        # умолчанию» в исходниках больше нет); без chat id реалтору отказывает /лиды
+        self.assertEqual(bot.validate_setup("realtor", {}), [
+            "FREE_CODE не задан: вход по коду закрыт (бот и Mini App)",
+            "REALTOR_CHAT_ID не задан: команда /лиды будет отказывать — "
+            "отправьте боту /id и впишите chat id"])
+        self.assertEqual(bot.validate_setup("realtor", {"FREE_CODE": "X"}), [
+            "REALTOR_CHAT_ID не задан: команда /лиды будет отказывать — "
+            "отправьте боту /id и впишите chat id"])
+        self.assertEqual(bot.validate_setup(
+            "realtor", {"FREE_CODE": "X", "REALTOR_CHAT_ID": "1"}), [])
+
+    def test_code_entry_is_closed_without_free_code(self):
+        old = bot.FREE_CODE
+        bot.FREE_CODE = None
+        try:
+            bot.state.clear()
+            self.say("🔑 Ввести код")
+            self.assertEqual(self.last_text(), bot.CODE_DISABLED)
+            self.assertEqual(bot.state[OWNER]["step"], "menu")
+            # и командой код не принимается
+            bot.access_cmd(message("/доступ PRYMO-2026"))
+            self.assertEqual(self.last_text(), bot.CODE_DISABLED)
+        finally:
+            bot.FREE_CODE = old
+
+    def test_id_command_answers_with_chat_id(self):
+        # chat id нужен для REALTOR_CHAT_ID — иначе мастер его не узнает
+        bot.id_cmd(message("/id", user_id=REALTOR))
+        self.assertIn("Ваш chat id: %d" % REALTOR, self.last_text())
+        self.assertIn("REALTOR_CHAT_ID", self.last_text())
+
+
+class TokenByRoleCase(unittest.TestCase):
+    """owners-бот берёт токен собственников, realtor-бот — свой: один файл
+    секретов (/etc/realtor/env, токены.txt) кормит оба бота."""
+
+    def role_token(self, role):
+        env = dict(os.environ, PYTHONUTF8="1",
+                   BOT_TOKEN="111111:TEST-NOT-A-REAL-TOKEN",
+                   BOT_TOKEN_OWNERS="222222:TEST-NOT-A-REAL-TOKEN",
+                   BOT_ROLE=role)
+        env.pop("LISTINGS_DB", None)
+        proc = subprocess.run(
+            [sys.executable, "-c", "import bot; print(bot.ROLE, bot.TOKEN)"],
+            cwd=os.path.dirname(os.path.abspath(__file__)), env=env,
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=120, stdin=subprocess.DEVNULL)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-400:])
+        return proc.stdout.strip().splitlines()[-1]
+
+    def test_each_role_takes_its_own_token(self):
+        self.assertEqual(self.role_token("owners"), "owners 222222:TEST-NOT-A-REAL-TOKEN")
+        self.assertEqual(self.role_token("realtor"), "realtor 111111:TEST-NOT-A-REAL-TOKEN")
 
 
 def callback(data, user_id=OWNER):

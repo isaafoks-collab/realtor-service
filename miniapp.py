@@ -118,7 +118,7 @@ class App:
             else os.path.join(os.path.dirname(os.path.abspath(db_path)),
                               "warm_leads.db")
         self.free_code = free_code if free_code is not None \
-            else os.getenv("FREE_CODE", "PRYAMO-2026")
+            else access.free_code()
         self.bot_token = bot_token if bot_token is not None \
             else os.getenv("BOT_TOKEN", "")
         self.clock = clock
@@ -167,12 +167,17 @@ class App:
         return len(recent) >= MAX_FAILS
 
     def _code_ok(self, code):
-        return bool(code) and code.strip().upper() == self.free_code.strip().upper()
+        return bool(self.free_code) and bool(code) and \
+            code.strip().upper() == self.free_code.strip().upper()
 
     def login(self, payload, ip):
         """Вход -> (статус, тело, cookie|None)."""
         if self._blocked(ip):
             return 429, {"error": "много неверных кодов, подождите 10 минут"}, None
+        if not self.free_code:
+            # Кода «по умолчанию» нет: пока FREE_CODE не задан, вход по коду закрыт.
+            return 403, {"error": "ввод кода отключён: код доступа не задан",
+                         "code_disabled": True}, None
         init_data = str(payload.get("initData") or "")
         code = str(payload.get("code") or "")
         if init_data:

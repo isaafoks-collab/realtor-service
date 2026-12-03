@@ -1,4 +1,4 @@
-"""14 тестов модуля вечного доступа. Запуск: python test_access.py"""
+"""17 тестов модуля вечного доступа. Запуск: python test_access.py"""
 import os, tempfile, unittest
 import access
 
@@ -60,6 +60,25 @@ class TestAccess(unittest.TestCase):
 
     def test_14_custom_code_in_env(self):
         self.assertEqual(access.grant(14, "ZZ-0001", "ZZ-0001"), "ok")
+
+class TestFreeCodeFromEnv(unittest.TestCase):
+    """03.12.2026: код доступа — только из окружения. Не задан -> None, и
+    вход по коду закрыт (в исходниках кода «по умолчанию» больше нет)."""
+
+    def tearDown(self):
+        os.environ.pop("FREE_CODE", None)
+
+    def test_15_unset_code_is_none(self):
+        os.environ.pop("FREE_CODE", None)
+        self.assertIsNone(access.free_code())
+
+    def test_16_blank_code_is_none(self):
+        os.environ["FREE_CODE"] = "   "
+        self.assertIsNone(access.free_code())
+
+    def test_17_code_trimmed(self):
+        os.environ["FREE_CODE"] = "  ZZ-0002  "
+        self.assertEqual(access.free_code(), "ZZ-0002")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

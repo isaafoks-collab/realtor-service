@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Утренний прогон realtor на VPS (unit realtor-morning.service, таймер 07:00 МСК):
-# parse → копия базы → daily_digest → витрина. Любое падение — сообщение человеку
-# в Telegram.
+# parse → копия базы → daily_digest → витрина. Падение разбора — сообщение
+# человеку в Telegram. Сбой сводки (с сервера недоступен api.telegram.org) —
+# предупреждение в журнале, прогон завершается без ошибки.
 set -u
 cd /opt/realtor-service
 PY=/opt/realtor-service/venv/bin/python3
@@ -44,9 +45,11 @@ find "$BACKUP_DIR" -name 'listings_backup_????-??-??.sqlite*' -mtime +"$BACKUP_K
 $PY daily_digest.py
 rc_digest=$?
 if [ "$rc_digest" -ne 0 ]; then
-  # Сводка не ушла (Telegram с сервера недоступен) — это сбой, но разбор и
-  # копия уже сделаны; витрину после него не срываем, сбой вернём кодом выхода.
-  echo "morning: сводка не отправилась (rc=$rc_digest)"
+  # Сводка не ушла (с сервера недоступен api.telegram.org) — предупреждение,
+  # а не сбой прогона: разбор и копия сделаны, витрину не срываем. Пока
+  # Telegram с сервера недоступен, юнит остаётся зелёным, а эта строка — в
+  # журнале (journalctl -u realtor-morning).
+  echo "morning: ПРЕДУПРЕЖДЕНИЕ — сводка не отправилась (rc=$rc_digest)"
 fi
 
 # Витрина: публикация public-страницы после успешного прогона.
@@ -54,6 +57,7 @@ fi
 bash "$PWD/deploy/publish_vitrina.sh" || true
 
 if [ "$rc_digest" -ne 0 ]; then
-  exit "$rc_digest"
+  echo "morning: прогон завершён с предупреждением (сводка не отправлена)"
+else
+  echo "morning: прогон завершён"
 fi
-echo "morning: прогон завершён"

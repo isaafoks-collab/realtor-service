@@ -1,0 +1,107 @@
+name: site-check
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # каждые 30 минут
+  workflow_dispatch:
+
+# Наружная проверка продакшена, без секретов: сайт жив, база на месте и
+# свежая. Упали nginx, сертификат, webapp — или парсер перестал обновлять
+# базу — прогон красный, GitHub пишет владельцу репозитория.
+#
+# Пришёл на смену двум мёртвым workflow (03.12.2026):
+#   - daily-parse парсил ЦИАН с адресов GitHub — там отдаёт пустоту, прогон
+#     был красным всегда; витрину в gh-pages публикует утренний прогон на VPS
+#     (deploy/publish_vitrina.sh);
+#   - watchdog-db следил за базой в git, а базы в git нет (Фаза 7).
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Сайт, база, свежесть данных
+        run: |
+          python3 - <<'PY'
+          import json
+          import sys
+          import urllib.error
+          import urllib.request
+
+          SITE = "https://techspendaudit.com"
+          STALE_MIN = 180      # ночью полный прогон раз в час — запас трёхкратный
+          STALE_BACKUP_H = 30  # копию делает утренний прогон (раз в сутки)
+          fails = []
+
+          def fetch(url):
+              with urllib.request.urlopen(url, timeout=20) as resp:
+                  return resp.status, resp.geturl(), resp.read().decode("utf-8")
+
+          def check(name, path, verify):
+              try:
+                  status, final_url, body = fetch(SITE + path)
+              except urllib.error.HTTPError as error:
+                  fails.append("%s: HTTP %s" % (name, error.code))
+              except Exception as error:
+                  fails.append("%s: %s: %s" % (name, type(error).__name__, error))
+                  return
+              for problem in verify(status, body) or []:
+                  fails.append("%s: %s" % (name, problem))
+
+          # HTTP -> HTTPS: http-адрес должен приводить на защищённый сайт
+          try:
+              status, final_url, body = fetch("http://techspendaudit.com/health")
+              if not final_url.startswith("https://") or body.strip() != "ok":
+                  fails.append("HTTP -> HTTPS: пришёл на %s" % final_url)
+          except Exception as error:
+              fails.append("HTTP -> HTTPS: %s: %s" % (type(error).__name__, error))
+
+          check("живость", "/health",
+                lambda status, body: [] if body.strip() == "ok"
+                else ["ответил не «ok»"])
+
+          def healthz(status, body):
+              data = json.loads(body)
+              problems = []
+              if data.get("status") != "ok":
+                  problems.append("status=%s" % data.get("status"))
+              if not data.get("listings"):
+                  problems.append("база пуста")
+              fresh = data.get("fresh_min")
+              if fresh is None:
+                  problems.append("нет данных о свежести")
+              elif fresh > STALE_MIN:
+                  problems.append("данные устарели: %.0f мин без обновлений "
+                                  "(парсер не работает?)" % fresh)
+              backup = data.get("backup_age_h")
+              if backup is None:
+                  problems.append("нет копии базы в backups/")
+              elif backup > STALE_BACKUP_H:
+                  problems.append("копия базы старше %.0f ч — утренний прогон "
+                                  "не сработал?" % backup)
+              return problems
+          check("база", "/healthz", healthz)
+
+          def search(status, body):
+              data = json.loads(body)
+              problems = []
+              if not data.get("total"):
+                  problems.append("выдача пуста")
+              items = data.get("items") or []
+              if len(items) != min(data.get("limit") or 0, data.get("total") or 0):
+                  problems.append("COUNT=%d при total=%d" % (
+                      len(items), data.get("total") or 0))
+              for item in items:
+                  if item.get("city") is None or item.get("price") is None:
+                      problems.append("лот без города или цены")
+                      break
+              return problems
+          check("поиск", "/api/search?limit=5", search)
+
+          check("Mini App", "/app",
+                lambda status, body: [] if "<html" in body.lower()
+                else ["это не страница"])
+
+          if fails:
+              for line in fails:
+                  print("::error::" + line)
+              sys.exit(1)
+          print("сайт в порядке: живость, база, поиск, Mini App, HTTP -> HTTPS")
+          PY

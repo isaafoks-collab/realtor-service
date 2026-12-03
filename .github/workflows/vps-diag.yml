@@ -12,35 +12,47 @@ on:
         type: boolean
         default: false
 
+# Ручная диагностика сервера из Actions. Вход — только по ключу
+# VPS_SSH_KEY, как в deploy-vps: парольного входа на сервере нет (задача C,
+# 02.12.2026), секрета с паролем в репозитории тоже — прежний вариант
+# workflow на пароле падал на пустом значении.
 jobs:
   diag:
     runs-on: ubuntu-latest
     env:
       SRC_HOST: ${{ secrets.VPS_IP }}
       SRC_USER: ${{ secrets.VPS_USER }}
-      SRC_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+      SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
     steps:
-      - name: "Секреты: срезаем whitespace как в деплое"
+      - name: "Ключ деплоя: срезаем CR/LF/пробелы по краям, проверяем ключ"
         run: |
           DEPLOY_HOST="$(printf '%s' "$SRC_HOST" | tr -d '[:space:]')"
           DEPLOY_USER="$(printf '%s' "$SRC_USER" | tr -d '[:space:]')"
-          SSHPASS="$(printf '%s' "$SRC_PASSWORD" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$SSH_KEY" ]; then
+            echo "ОШИБКА: секрет VPS_IP / VPS_USER / VPS_SSH_KEY пуст"
+            exit 1
+          fi
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keygen -y -f ~/.ssh/deploy_key > /dev/null
           echo "DEPLOY_HOST=$DEPLOY_HOST" >> "$GITHUB_ENV"
           echo "DEPLOY_USER=$DEPLOY_USER" >> "$GITHUB_ENV"
-          echo "SSHPASS=$SSHPASS" >> "$GITHUB_ENV"
+          echo "SSHK=ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" >> "$GITHUB_ENV"
 
       - name: "Диагностика на VPS"
         env:
           DIAG_CMD: ${{ inputs.diag_cmd }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq sshpass
           echo "--- выполняемая команда ---"
           printf '%s\n' "$DIAG_CMD"
           echo "--- вывод с VPS ---"
-          SSHPASS="$SSHPASS" sshpass -e ssh \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-            "$DEPLOY_USER@$DEPLOY_HOST" "$DIAG_CMD"
+          if [ -n "$DIAG_CMD" ]; then
+            $SSHK "$DEPLOY_USER@$DEPLOY_HOST" "$DIAG_CMD"
+          else
+            echo "команда не задана — только проверка входа"
+            $SSHK "$DEPLOY_USER@$DEPLOY_HOST" "hostname; uptime"
+          fi
 
       - name: "Push-тест токена с раннера"
         if: inputs.push_test == true

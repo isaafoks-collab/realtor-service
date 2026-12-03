@@ -19,6 +19,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -26,6 +27,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
 import db_schema
+import watchdog_db
 from owner_classifier import OWNER_SQL
 
 DEFAULT_DB = os.environ.get("LISTINGS_DB", os.path.join(ROOT, "listings.db"))
@@ -248,6 +250,23 @@ def room_options(db_path):
     finally:
         conn.close()
     return values
+
+
+def backup_age_hours(db_path):
+    """Сколько часов назад сделана свежая копия базы — утренний прогон кладёт
+    её в backups/ рядом с базой. None — копий нет. Наружная проверка (site-check)
+    так видит, что утренний прогон перестал делать копии: с сервера Telegram
+    недоступен, о сбое прогона больше некому сообщить."""
+    folder = os.path.join(os.path.dirname(os.path.abspath(db_path)), "backups")
+    try:
+        stamps = [os.path.getmtime(os.path.join(folder, name))
+                  for name in os.listdir(folder)
+                  if name.startswith("listings_backup_")]
+    except OSError:
+        return None
+    if not stamps:
+        return None
+    return round((time.time() - max(stamps)) / 3600.0, 2)
 
 
 # --- Страница ---------------------------------------------------------------
@@ -551,8 +570,13 @@ class Handler(BaseHTTPRequestHandler):
                 journal = conn.execute("PRAGMA journal_mode").fetchone()[0]
             finally:
                 conn.close()
+            # свежесть — наружная проверка (workflow site-check) одним запросом
+            # видит, что парсер перестал обновлять базу; None — данных нет
+            fresh = watchdog_db.freshness_minutes(self.db_path)
             body = {"status": "ok", "db": os.path.basename(self.db_path),
-                    "listings": listings, "journal_mode": journal}
+                    "listings": listings, "journal_mode": journal,
+                    "fresh_min": round(fresh, 1) if fresh is not None else None,
+                    "backup_age_h": backup_age_hours(self.db_path)}
             self._send(200, json.dumps(body, ensure_ascii=False),
                        "application/json")
         except Exception as error:  # noqa: BLE001 - healthz говорит правду

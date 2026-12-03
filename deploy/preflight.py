@@ -66,9 +66,12 @@ MANUAL_CHECKLIST = (
     ("Mini App в Telegram", "webapp ставится деплоем на 127.0.0.1:8000 "
      "(bootstrap-vps.sh); для Telegram нужны HTTPS-адрес (домен + сертификат — "
      "за мастером), nginx по черновику и кнопка меню бота на /app."),
-    ("Код доступа Mini App", "FREE_CODE в окружении webapp (по умолчанию код из "
-     "исходников); перед публичным хостингом закрыть или выключить открытые "
-     "/ и /api/search."),
+    ("Код доступа Mini App", "FREE_CODE — секрет GitHub (деплой пишет его в "
+     "/etc/realtor/env) и строка в токены.txt для ботов на ноутбуке; без него "
+     "вход по коду закрыт и в боте, и в Mini App."),
+    ("Проверка сайта", "workflow site-check каждые 30 минут ходит на "
+     "https://techspendaudit.com (живость, база, свежесть, поиск, Mini App): "
+     "красный прогон — письмо от GitHub."),
     ("Telegram-каналы", "с сервера: curl -m 15 -o /dev/null -w '%{http_code}\\n' "
      "https://t.me/s/odiapartsale — прямой t.me или RSS-прокси решает мастер."),
     ("ВКонтакте", "токен сообщества в VK_TOKEN + id групп в "

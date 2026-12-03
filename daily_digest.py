@@ -23,6 +23,7 @@ import requests
 
 import db_schema
 from owner_classifier import OWNER_SQL
+from redact import redact
 
 DB_PATH = os.environ.get("LISTINGS_DB", "listings.db")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
@@ -39,7 +40,8 @@ def utc_now_iso():
 
 
 def log(msg):
-    print(msg, flush=True)
+    # журнал читает человек: токен бота в текст ошибки не попадает (redact)
+    print(redact(msg), flush=True)
 
 
 def select_new(conn, since_iso, limit=MAX_ITEMS):
@@ -182,9 +184,10 @@ def main(argv=None):
             try:
                 send_text(text)
             except Exception as e:
-                log("[СВОДКА] сбой отправки: %s: %s" % (type(e).__name__, e))
-                send_fallback("[СБОЙ] сводка собственников: %s: %s" %
-                              (type(e).__name__, e))
+                # текст ошибки уходит и в журнал, и в Telegram — без токена
+                reason = redact("%s: %s" % (type(e).__name__, e))
+                log("[СВОДКА] сбой отправки: %s" % reason)
+                send_fallback("[СБОЙ] сводка собственников: %s" % reason)
                 if sent_urls:
                     mark_sent(conn, sent_urls, now_iso)
                     clear_queue(conn, sent_urls, now_iso)

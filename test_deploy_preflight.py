@@ -73,8 +73,18 @@ class WorkflowCase(unittest.TestCase):
             text = handle.read()
         for name in ("owner_classifier.py", "owner_rules.json", "mark_call.py",
                      "miniapp.py", "webapp.py", "lead_link.py", "jsonstore.py",
-                     "sources/**"):
+                     "redact.py", "sources/**"):
             self.assertIn('"%s"' % name, text, name)
+
+    def test_env_file_step_carries_free_code(self):
+        # 03.12.2026: код доступа — секрет GitHub, деплой пишет его на сервере
+        # в /etc/realtor/env (600); пустой секрет = вход по коду закрыт
+        with open(os.path.join(HERE, ".github", "workflows", "deploy-vps.yml"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("FREE_CODE: ${{ secrets.FREE_CODE }}", text)
+        self.assertIn("FREE_CODE=$FREE_CODE\n", text)
+        self.assertIn("chmod 600 /tmp/realtor.env", text)
 
     def test_deploy_logs_in_with_key_not_password(self):
         # Задача C (02.12.2026): вход по паролю падал на «Permission denied»;
@@ -101,18 +111,19 @@ class WorkflowCase(unittest.TestCase):
         # Ручной запуск без файла секретов их не трогает.
         self.assertIn("[ -f /tmp/realtor.env ]", text)
 
-    def test_daily_parse_publishes_showcase_without_database(self):
-        # Задача C (03.12.2026): база в git больше не хранится (Фаза 7), ветку
-        # витрины нужно забирать явно (checkout знает только main — на этом
-        # daily-parse падал с 28.11.2026), пустой разбор не публикуется.
-        with open(os.path.join(HERE, ".github", "workflows", "daily-parse.yml"),
+    def test_site_check_replaces_dead_workflows(self):
+        # 03.12.2026: daily-parse (ЦИАН с адресов GitHub отдаёт пустоту) и
+        # watchdog-db (следил за базой в git, а её там нет) краснели всегда.
+        # Вместо них — наружная проверка продакшена без секретов.
+        workflows = os.path.join(HERE, ".github", "workflows")
+        with open(os.path.join(workflows, "site-check.yml"),
                   encoding="utf-8") as handle:
             text = handle.read()
-        self.assertNotIn("git add -f listings.db", text)
-        self.assertIn("git fetch origin gh-pages", text)
-        self.assertLess(text.index("git fetch origin gh-pages"),
-                        text.index("checkout -f -B gh-pages"))
-        self.assertIn("exit 1", text)
+        self.assertNotIn("secrets.", text)
+        for path in ("/health", "/healthz", "/api/search", "/app"):
+            self.assertIn('"%s' % path, text, path)
+        for name in ("daily-parse.yml", "watchdog-db.yml"):
+            self.assertFalse(os.path.exists(os.path.join(workflows, name)), name)
 
 
 class MorningCase(unittest.TestCase):
@@ -159,15 +170,32 @@ class DraftsCase(unittest.TestCase):
 
     def test_morning_survives_unreachable_telegram(self):
         # 03.12.2026: сводка в Telegram падает на недоступном api.telegram.org
-        # и не должна срывать публикацию витрины; сбой возвращается кодом выхода.
+        # и не должна ронять ни публикацию витрины, ни сам прогон: разбор и
+        # копия сделаны — юнит зелёный, в журнале строка-предупреждение.
         with open(os.path.join(HERE, "deploy", "morning.sh"),
                   encoding="utf-8") as handle:
             text = handle.read()
         digest = text.index("$PY daily_digest.py")
+        warning = text.index("ПРЕДУПРЕЖДЕНИЕ — сводка не отправилась")
         vitrine = text.index("deploy/publish_vitrina.sh")
-        final_exit = text.rindex('exit "$rc_digest"')
-        self.assertLess(digest, vitrine)
-        self.assertLess(vitrine, final_exit)
+        self.assertLess(digest, warning)
+        self.assertLess(warning, vitrine)
+        self.assertNotIn('exit "$rc_digest"', text)
+        self.assertIn("прогон завершён с предупреждением", text)
+
+    def test_owners_bot_unit_is_ready_but_not_installed(self):
+        # С VPS api.telegram.org недоступен (03.12.2026): бот собственников
+        # работает на ноутбуке. Unit лежит в репозитории, деплой его не ставит.
+        deploy = os.path.join(HERE, "deploy")
+        with open(os.path.join(deploy, "realtor-owners.service"),
+                  encoding="utf-8") as handle:
+            unit = handle.read()
+        self.assertIn("Environment=BOT_ROLE=owners", unit)
+        self.assertIn("/etc/realtor/env", unit)
+        with open(os.path.join(deploy, "bootstrap-vps.sh"),
+                  encoding="utf-8") as handle:
+            bootstrap = handle.read()
+        self.assertNotIn("realtor-owners", bootstrap)
 
 
 class CliCase(unittest.TestCase):

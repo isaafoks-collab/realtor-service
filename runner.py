@@ -31,6 +31,7 @@ import db_schema
 import jsonstore
 import metrics
 from owner_classifier import OWNER_SQL
+from redact import redact
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MSK = timezone(timedelta(hours=3))
@@ -40,8 +41,10 @@ DB_PATH = "listings.db"
 
 
 def log(msg):
-    print("[%s] %s" % (datetime.now(MSK).strftime("%d.%m %H:%M:%S"), msg),
-          flush=True)
+    # секреты из текста ошибки в журнал не попадают (redact): git печатает
+    # адрес удалённого репозитория с токеном
+    print("[%s] %s" % (datetime.now(MSK).strftime("%d.%m %H:%M:%S"),
+                       redact(msg)), flush=True)
 
 
 def load_config(path=CONFIG_PATH):
@@ -83,8 +86,16 @@ def cycle_plan(cfg, now, last_runs=None, jitter=30.0):
     if is_night(now):
         all_cities = list(dict.fromkeys(
             hot_cfg["cities"] + moscow_cfg["cities"] + reg_cfg["cities"]))
-        return {"kind": "night", "all": all_cities,
-                "interval": cfg["night"]["every_minutes"] * 60.0}
+        interval = cfg["night"]["every_minutes"] * 60.0
+        # Полный прогон — раз в interval, а не один за другим (03.12.2026: на
+        # VPS проходы по 46 городов шли всю ночь без паузы). Ориентир — самый
+        # старый выход города: после полного прогона он свежий у всех. Город,
+        # который ещё ни разу не выходил, — повод пройти всех.
+        stamps = [last_runs[city] for city in all_cities if city in last_runs]
+        if all_cities and len(stamps) == len(all_cities) and \
+                now_ts - min(stamps) < interval + random.uniform(-jitter, jitter):
+            all_cities = []
+        return {"kind": "night", "all": all_cities, "interval": interval}
     return {
         "kind": "day",
         "hot": pick_due(hot_cfg["cities"], last_runs, now_ts,

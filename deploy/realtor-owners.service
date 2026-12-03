@@ -1,0 +1,36 @@
+# Бот для собственников: тот же bot.py с ролью owners (заявка: телефон,
+# адрес, ссылка на объявление, согласие — план B, G1). Заявка попадает в
+# warm_leads.db, риэлтор видит её командой /лиды в realtor-боте.
+#
+# Деплой этот unit НЕ ставит и не включает: с VPS api.telegram.org
+# недоступен (проверено 03.12.2026) — там бот не сможет принимать
+# сообщения. Бот собственников работает на ноутбуке мастера:
+#   start_owners.bat          (токен и FREE_CODE — из токены.txt)
+# Когда Telegram с сервера станет доступен, на сервере:
+#   cd /opt/realtor-service
+#   cp deploy/realtor-owners.service /etc/systemd/system/realtor-owners.service
+#   systemctl daemon-reload && systemctl enable --now realtor-owners
+# и перенести кнопки меню owners-бота на серверный экземпляр (выключить
+# ноутбучный: два опроса одного токена конфликтуют).
+[Unit]
+Description=Realtor — бот для собственников (bot.py, роль owners)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/realtor-service
+ExecStart=/opt/realtor-service/venv/bin/python3 /opt/realtor-service/bot.py
+Environment=PYTHONUTF8=1
+Environment=PYTHONUNBUFFERED=1
+Environment=BOT_ROLE=owners
+EnvironmentFile=/etc/realtor/env
+Restart=always
+RestartSec=30
+# 1 ГБ RAM на VPS: потолки, чтобы OOM-киллер не трогал чужие процессы
+MemoryHigh=250M
+MemoryMax=350M
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

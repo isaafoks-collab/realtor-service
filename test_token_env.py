@@ -52,9 +52,33 @@ class TestNoSecretsInScripts(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, ".gitignore не покрывает токены.txt")
 
     def test_workflows_pull_bot_tokens_from_github_secrets(self):
-        text = read(os.path.join(".github", "workflows", "daily-parse.yml"))
+        text = read(os.path.join(".github", "workflows", "deploy-vps.yml"))
         self.assertIn("${{ secrets.BOT_TOKEN }}", text)
         self.assertIsNone(TG_TOKEN_RE.search(text))
+
+    def test_no_token_literal_in_any_workflow(self):
+        folder = os.path.join(ROOT, ".github", "workflows")
+        for name in sorted(os.listdir(folder)):
+            self.assertIsNone(TG_TOKEN_RE.search(read(os.path.join(
+                ".github", "workflows", name))), name)
+
+
+class TestAccessCodeOnlyFromEnv(unittest.TestCase):
+    """03.12.2026: кода доступа «по умолчанию» в исходниках больше нет —
+    только FREE_CODE из окружения (секрет GitHub / токены.txt)."""
+
+    OLD_DEFAULTS = ("PRYMO-2026", "PRYAMO-2026")
+
+    def test_sources_have_no_default_code(self):
+        for name in ("bot.py", "miniapp.py", "access.py", "webapp.py"):
+            for code in self.OLD_DEFAULTS:
+                self.assertNotIn(code, read(name), "%s: %s" % (name, code))
+
+    def test_owners_launchers_set_the_role(self):
+        # без роли owners в меню нет кнопки «Нужна помощь риэлтору», и заявку
+        # собственник оставить не может
+        self.assertIn('set "BOT_ROLE=owners"', read("start_owners.bat"))
+        self.assertIn('set "BOT_ROLE=owners"', read("start.bat"))
 
 
 if __name__ == "__main__":

@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Утренний прогон realtor на VPS (unit realtor-morning.service, таймер 07:00 МСК):
-# parse → daily_digest → git push базы. Любое падение — сообщение человеку в Telegram.
+# parse → daily_digest → копия базы → витрина. Любое падение — сообщение человеку
+# в Telegram.
 set -u
 cd /opt/realtor-service
 PY=/opt/realtor-service/venv/bin/python3
 export PYTHONUTF8=1 PYTHONUNBUFFERED=1
+# Копии базы: датированные, сжатые; старше BACKUP_KEEP_DAYS дней — удаляются.
+BACKUP_DIR=/opt/realtor-service/backups
+BACKUP_KEEP_DAYS=7
 
 notify_fail() {
   # Одна попытка сообщить в Telegram; её собственная ошибка глотается.
@@ -27,7 +31,19 @@ if [ "$rc_digest" -ne 0 ]; then
   exit "$rc_digest"   # digest сам сообщил человеку
 fi
 
-$PY -c "from runner import git_push_db; git_push_db('/opt/realtor-service', 0, None)" || true
+# Копия базы вместо ночного коммита в git (база в git больше не хранится —
+# Фаза 7). db_backup.py делает WAL-безопасную копию и restore-проверку, копия
+# сжимается (база растёт, диск VPS — 10 ГБ). Не удалось — сообщение человеку,
+# прогон не роняет.
+mkdir -p "$BACKUP_DIR"
+backup="$BACKUP_DIR/listings_backup_$(date +%F).sqlite"
+if $PY db_backup.py listings.db "$backup" && gzip -f "$backup"; then
+  echo "morning: копия базы $backup.gz"
+else
+  rm -f "$backup"
+  notify_fail "копия базы не создалась ($backup)"
+fi
+find "$BACKUP_DIR" -name 'listings_backup_????-??-??.sqlite*' -mtime +"$BACKUP_KEEP_DAYS" -delete
 
 # Витрина: публикация public-страницы после успешного прогона.
 # Ошибка витрины никогда не роняет утренний прогон.

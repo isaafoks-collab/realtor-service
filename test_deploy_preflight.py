@@ -100,6 +100,33 @@ class WorkflowCase(unittest.TestCase):
         # Ручной запуск без файла секретов их не трогает.
         self.assertIn("[ -f /tmp/realtor.env ]", text)
 
+    def test_daily_parse_publishes_showcase_without_database(self):
+        # Задача C (03.12.2026): база в git больше не хранится (Фаза 7), ветку
+        # витрины нужно забирать явно (checkout знает только main — на этом
+        # daily-parse падал с 28.11.2026), пустой разбор не публикуется.
+        with open(os.path.join(HERE, ".github", "workflows", "daily-parse.yml"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertNotIn("git add -f listings.db", text)
+        self.assertIn("git fetch origin gh-pages", text)
+        self.assertLess(text.index("git fetch origin gh-pages"),
+                        text.index("checkout -f -B gh-pages"))
+        self.assertIn("exit 1", text)
+
+
+class MorningCase(unittest.TestCase):
+    def test_morning_backs_up_db_instead_of_git_push(self):
+        # Задача C (03.12.2026): база в git больше не хранится — утренний прогон
+        # делает датированную копию с restore-проверкой и чистит старые
+        # (без ограничителя копии заполнят диск VPS).
+        with open(os.path.join(HERE, "deploy", "morning.sh"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("db_backup.py listings.db", text)
+        self.assertIn("date +%F", text)
+        self.assertNotIn("git_push_db", text)
+        self.assertIn('-mtime +"$BACKUP_KEEP_DAYS" -delete', text)
+
 
 class DraftsCase(unittest.TestCase):
     def test_unit_and_nginx_drafts_exist(self):

@@ -1,5 +1,5 @@
 [Unit]
-Description=Realtor - утренний прогон: парсинг ЦИАН+Яндекс, сводка в Telegram, пуш базы
+Description=Realtor - утренний прогон: парсинг ЦИАН+Яндекс, сводка в Telegram, копия базы
 After=network-online.target
 Wants=network-online.target
 

@@ -2,10 +2,11 @@
 # Сбор каталога скиллов-кандидатов из открытых источников (без LLM).
 # Запуск: python tools/skills-harvest.py
 # Результат: .opencode/skills/kandidaty.md
+import http.client
 import json
 import re
 import time
-import urllib.request
+import urllib.parse
 from datetime import date
 from pathlib import Path
 
@@ -13,17 +14,28 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".opencode" / "skills" / "kandidaty.md"
 UA = {"User-Agent": "skills-harvester/1.0 (agent army library build)"}
 TIMEOUT = 15
+# Скачиваем только с этих хостов (https): имена репозиториев приходят из
+# ответов GitHub, поэтому адрес каждого запроса сверяется с белым списком.
+HOSTS = ("api.github.com", "raw.githubusercontent.com", "skills.sh")
 unavailable = []
 
 
 def get(url: str):
-    req = urllib.request.Request(url, headers=UA)
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.hostname not in HOSTS:
+        unavailable.append(f"{url} — адрес вне белого списка хостов")
+        return None
+    target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    conn = http.client.HTTPSConnection(parts.hostname, timeout=TIMEOUT)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            return r.read().decode("utf-8", errors="replace")
+        conn.request("GET", target, headers=UA)
+        r = conn.getresponse()
+        return r.read().decode("utf-8", errors="replace")
     except Exception as e:  # noqa: BLE001 - любая ошибка сети = пометка, не падение
         unavailable.append(f"{url} — {type(e).__name__}: {e}")
         return None
+    finally:
+        conn.close()
 
 
 def fetch_json(url: str):

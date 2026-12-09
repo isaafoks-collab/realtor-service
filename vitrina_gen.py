@@ -189,11 +189,19 @@ SELECT_CARD = (
     "SELECT url, city, title, price, rooms, area, author_type, is_owner, "
     "price_dropped, floor, floors_total, source, detected_at, photo_url "
     "FROM listings WHERE %s AND price IS NOT NULL "
-    "ORDER BY detected_at DESC LIMIT %d")
+    "ORDER BY detected_at DESC LIMIT ?")
+
+# Готовые тексты запросов по каждому условию выдачи: условие выбрать
+# параметром нельзя, поэтому в execute() попадает строка из этого словаря,
+# а лимит передаётся параметром.
+_CARD_SQL = {clause: SELECT_CARD % clause
+             for clause in ("verdict = 1", "verdict = 2")}
 
 
 def select_rows(conn, clause, limit=20):
-    return conn.execute(SELECT_CARD % (clause, limit)).fetchall()
+    if clause not in _CARD_SQL:
+        raise ValueError("неизвестное условие выдачи: %r" % (clause,))
+    return conn.execute(_CARD_SQL[clause], (int(limit),)).fetchall()
 
 
 def pick_lots(conn):

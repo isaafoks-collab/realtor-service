@@ -8,6 +8,7 @@ import datetime
 import importlib.util
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -90,8 +91,7 @@ def ensure_requirements(root):
     if os.path.exists(path):
         log("requirements.txt уже существует: %s" % path)
         return False
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(MIN_REQUIREMENTS)
+    pathlib.Path(path).write_text(MIN_REQUIREMENTS, encoding="utf-8")
     log("requirements.txt отсутствовал — создан минимальный файл")
     return True
 
@@ -346,8 +346,7 @@ def _tail(text, prefix="    "):
 
 def write_report(root, text):
     path = os.path.join(root, REPORT_FILE)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+    pathlib.Path(path).write_text(text, encoding="utf-8")
     log("Отчёт записан: %s" % path)
     return path
 

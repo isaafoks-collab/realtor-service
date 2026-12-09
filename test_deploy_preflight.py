@@ -168,20 +168,27 @@ class DraftsCase(unittest.TestCase):
         self.assertIn("acme-challenge", text)
         self.assertNotIn("listen 443", text)
 
-    def test_morning_survives_unreachable_telegram(self):
-        # 03.12.2026: сводка в Telegram падает на недоступном api.telegram.org
-        # и не должна ронять ни публикацию витрины, ни сам прогон: разбор и
-        # копия сделаны — юнит зелёный, в журнале строка-предупреждение.
+    def test_morning_survives_digest_failure_and_has_no_telegram(self):
+        # 03.12.2026: сводка падала на недоступном api.telegram.org и не должна
+        # была ронять ни публикацию витрины, ни сам прогон. С 09.12.2026
+        # сводка пишется на сайт (/digest), Telegram нет нигде: разбор и копия
+        # сделаны — юнит зелёный, в журнале строка-предупреждение, причина — в
+        # ленте тревог (alerts.py).
         with open(os.path.join(HERE, "deploy", "morning.sh"),
                   encoding="utf-8") as handle:
             text = handle.read()
         digest = text.index("$PY daily_digest.py")
-        warning = text.index("ПРЕДУПРЕЖДЕНИЕ — сводка не отправилась")
+        warning = text.index("ПРЕДУПРЕЖДЕНИЕ — сводка не записалась")
         vitrine = text.index("deploy/publish_vitrina.sh")
         self.assertLess(digest, warning)
         self.assertLess(warning, vitrine)
         self.assertNotIn('exit "$rc_digest"', text)
         self.assertIn("прогон завершён с предупреждением", text)
+        # тревога о сбое прогона — в ленту сайта, не в мессенджер
+        self.assertIn("alerts.add(", text)
+        for gone in ("send_fallback", "BOT_TOKEN", "CHAT_ID",
+                     "api.telegram.org"):
+            self.assertNotIn(gone, text)
 
     def test_owners_bot_unit_is_ready_but_not_installed(self):
         # С VPS api.telegram.org недоступен (03.12.2026): бот собственников

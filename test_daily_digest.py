@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
-"""Тесты daily_digest (план 2026-11-10-daily-digest-telegram, 6 тестов)."""
+"""Тесты daily_digest — утренняя сводка на сайт (09.12.2026; прежде — в
+Telegram, план 2026-11-10-daily-digest-telegram.md)."""
 import contextlib
 import datetime
 import io
 import os
+import pathlib
+import shutil
 import sqlite3
 import tempfile
 import unittest
 
+import alerts
 import db_schema
 import daily_digest
 
@@ -38,6 +42,11 @@ def temp_db():
     return conn, path
 
 
+def unsent(conn):
+    return conn.execute(
+        "SELECT COUNT(*) FROM listings WHERE sent_at IS NOT NULL").fetchone()[0]
+
+
 class TestSelectNewFilters(unittest.TestCase):
     def test_select_new_filters(self):
         conn, _ = temp_db()
@@ -57,6 +66,9 @@ class TestSelectNewFilters(unittest.TestCase):
         urls = [r[0] for r in rows]
         self.assertEqual(urls, ["https://cian.ru/good"])
         self.assertEqual(total, 1)
+        # у строки есть моменты обнаружения и публикации (для карточки сводки)
+        self.assertEqual(len(rows[0]), 8)
+        self.assertIsNotNone(rows[0][6])
         conn.close()
 
 
@@ -89,113 +101,155 @@ class TestBuildText(unittest.TestCase):
             self.assertTrue(text.startswith("Свежие собственники"))
         self.assertEqual(sum(len(u) for u in chunks_urls), 60)
 
+    def test_build_digest_items_and_over_limit(self):
+        rows = [("https://x.ru/1", "Абхазия", "t", 7900000, "2-комн.", 54.0,
+                 "2026-12-09T03:00:00+00:00", "2026-12-08T20:00:00+03:00")]
+        digest = daily_digest.build_digest(rows, 3, "2026-12-09T04:00:00+00:00")
+        self.assertEqual(digest["count"], 1)
+        self.assertEqual(digest["over_limit"], 2)
+        self.assertEqual(digest["items"][0]["url"], "https://x.ru/1")
+        self.assertEqual(digest["items"][0]["published_at"],
+                         "2026-12-08T20:00:00+03:00")
+        self.assertEqual(digest["texts"], daily_digest.build_text(rows)[0])
+        # короткая строка (шесть полей) тоже собирается в карточку
+        short = daily_digest.build_digest([rows[0][:6]], 1, "t")
+        self.assertIsNone(short["items"][0]["published_at"])
+        self.assertEqual(short["items"][0]["price"], 7900000)
 
-class TestNoCreds(unittest.TestCase):
-    def test_no_creds_exit_0(self):
-        old_tok, old_chat = daily_digest.BOT_TOKEN, daily_digest.CHAT_ID
-        daily_digest.BOT_TOKEN, daily_digest.CHAT_ID = "", ""
-        sent = []
-        old_send = daily_digest.send_text
-        daily_digest.send_text = lambda text: sent.append(text)
-        try:
-            self.assertEqual(daily_digest.main([]), 0)
-            self.assertEqual(sent, [])
-        finally:
-            daily_digest.BOT_TOKEN, daily_digest.CHAT_ID = old_tok, old_chat
-            daily_digest.send_text = old_send
+
+class DigestCase(unittest.TestCase):
+    """Прогон сводки с временными файлами: база, сводка и лента тревог."""
+
+    def setUp(self):
+        self.conn, self.db_path = temp_db()
+        self.tmp = tempfile.mkdtemp(prefix="digest_")
+        self.digest_path = os.path.join(self.tmp, "data", "digest.json")
+        self.alerts_path = os.path.join(self.tmp, "alerts.json")
+        self.saved = (daily_digest.DB_PATH, daily_digest.DIGEST_PATH,
+                      alerts.PATH)
+        daily_digest.DB_PATH = self.db_path
+        daily_digest.DIGEST_PATH = self.digest_path
+        alerts.PATH = self.alerts_path
+
+    def tearDown(self):
+        (daily_digest.DB_PATH, daily_digest.DIGEST_PATH,
+         alerts.PATH) = self.saved
+        self.conn.close()
+        os.remove(self.db_path)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_main(self, argv=None):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = daily_digest.main([] if argv is None else argv)
+        return code, buf.getvalue()
 
 
-class TestSendFail(unittest.TestCase):
-    def test_send_fail_exit_1_and_message(self):
-        old_tok, old_chat = daily_digest.BOT_TOKEN, daily_digest.CHAT_ID
-        daily_digest.BOT_TOKEN, daily_digest.CHAT_ID = "tok", "chat"
-        conn, path = temp_db()
-        insert_listing(conn, "https://cian.ru/fail")
-        old_db, old_send, old_fb = (daily_digest.DB_PATH,
-                                    daily_digest.send_text,
-                                    daily_digest.send_fallback)
-        daily_digest.DB_PATH = path
-        daily_digest.send_text = lambda text: (_ for _ in ()).throw(
-            RuntimeError("Telegram 400"))
-        fallbacks = []
-        daily_digest.send_fallback = lambda text: fallbacks.append(text)
-        try:
-            self.assertEqual(daily_digest.main([]), 1)
-            self.assertEqual(len(fallbacks), 1)
-            self.assertIn("СБОЙ", fallbacks[0])
-            n = conn.execute(
-                "SELECT COUNT(*) FROM listings WHERE sent_at IS NOT NULL"
-            ).fetchone()[0]
-            self.assertEqual(n, 0)
-        finally:
-            daily_digest.BOT_TOKEN, daily_digest.CHAT_ID = old_tok, old_chat
-            daily_digest.DB_PATH, daily_digest.send_text, \
-                daily_digest.send_fallback = old_db, old_send, old_fb
-            conn.close()
-            os.remove(path)
+class TestEmptySelection(DigestCase):
+    def test_no_new_lots_keeps_previous_digest(self):
+        code, output = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertFalse(os.path.exists(self.digest_path))
+        self.assertIn("0", output)
+        self.assertEqual(alerts.load(self.alerts_path), [])
 
-    def test_failure_text_goes_to_log_and_telegram_without_token(self):
-        # 03.12.2026: requests печатает адрес запроса с токеном бота; текст
-        # уходил в journalctl и в чат. Теперь — с маской.
-        old_tok, old_chat = daily_digest.BOT_TOKEN, daily_digest.CHAT_ID
-        daily_digest.BOT_TOKEN, daily_digest.CHAT_ID = "tok", "chat"
-        conn, path = temp_db()
-        insert_listing(conn, "https://cian.ru/fail")
-        old_db, old_send, old_fb = (daily_digest.DB_PATH,
-                                    daily_digest.send_text,
-                                    daily_digest.send_fallback)
-        daily_digest.DB_PATH = path
+
+class TestWriteFail(DigestCase):
+    def test_write_fail_exit_1_alert_and_no_sent(self):
+        insert_listing(self.conn, "https://cian.ru/fail")
+        # на месте каталога — обычный файл: сводку записать некуда
+        blocker = os.path.join(self.tmp, "data")
+        pathlib.Path(blocker).write_text("x", encoding="utf-8")
+        daily_digest.DIGEST_PATH = os.path.join(blocker, "digest.json")
+        code, output = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("не записалась", output)
+        feed = alerts.load(self.alerts_path)
+        self.assertEqual(len(feed), 1)
+        self.assertIn("СБОЙ", feed[0]["text"])
+        self.assertEqual(feed[0]["source"], "digest")
+        self.assertEqual(unsent(self.conn), 0)
+
+    def test_failure_text_goes_to_log_and_alert_without_token(self):
+        # 03.12.2026: текст ошибки мог нести адрес запроса с токеном; теперь
+        # журнал и лента тревог получают его с маской.
+        insert_listing(self.conn, "https://cian.ru/fail")
         tail = "".join(chr(ord("A") + i % 26) for i in range(35))
         token = "123456789:" + tail
-        daily_digest.send_text = lambda text: (_ for _ in ()).throw(
-            ConnectionError("Max retries exceeded with url: /bot%s/sendMessage"
-                            % token))
-        fallbacks = []
-        daily_digest.send_fallback = lambda text: fallbacks.append(text)
-        buf = io.StringIO()
+        saved = daily_digest.write_digest
+
+        def broken(digest, path=None):
+            raise ConnectionError(
+                "Max retries exceeded with url: /bot%s/sendMessage" % token)
+
+        daily_digest.write_digest = broken
         try:
-            with contextlib.redirect_stdout(buf):
-                self.assertEqual(daily_digest.main([]), 1)
-            self.assertEqual(len(fallbacks), 1)
-            for text in (buf.getvalue(), fallbacks[0]):
-                self.assertNotIn(token, text)
-                self.assertIn("<скрыт>", text)
-                self.assertIn("ConnectionError", text)
+            code, output = self.run_main()
         finally:
-            daily_digest.BOT_TOKEN, daily_digest.CHAT_ID = old_tok, old_chat
-            daily_digest.DB_PATH, daily_digest.send_text, \
-                daily_digest.send_fallback = old_db, old_send, old_fb
-            conn.close()
-            os.remove(path)
+            daily_digest.write_digest = saved
+        self.assertEqual(code, 1)
+        feed = alerts.load(self.alerts_path)
+        self.assertEqual(len(feed), 1)
+        for text in (output, feed[0]["text"]):
+            self.assertNotIn(token, text)
+            self.assertIn("<скрыт>", text)
+            self.assertIn("ConnectionError", text)
+        self.assertEqual(unsent(self.conn), 0)
 
 
-class TestMarkSentAndQueue(unittest.TestCase):
+class TestMarkSentAndQueue(DigestCase):
     def test_mark_sent_and_queue(self):
-        old_tok, old_chat = daily_digest.BOT_TOKEN, daily_digest.CHAT_ID
-        daily_digest.BOT_TOKEN, daily_digest.CHAT_ID = "tok", "chat"
-        conn, path = temp_db()
-        insert_listing(conn, "https://cian.ru/one")
-        insert_listing(conn, "https://cian.ru/two", city="Боброво")
-        conn.execute("INSERT INTO notify_queue (url, category, chat_id, "
-                     "created_at) VALUES ('https://cian.ru/one','2-комн.',"
-                     "'1','t1')")
-        conn.commit()
-        old_db, old_send = daily_digest.DB_PATH, daily_digest.send_text
-        daily_digest.DB_PATH = path
-        daily_digest.send_text = lambda text: None
+        insert_listing(self.conn, "https://cian.ru/one")
+        insert_listing(self.conn, "https://cian.ru/two", city="Боброво")
+        self.conn.execute(
+            "INSERT INTO notify_queue (url, category, chat_id, created_at) "
+            "VALUES (?,?,?,?)", ("https://cian.ru/one", "2-комн.", "1", "t1"))
+        self.conn.commit()
+        code, output = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertIn("/digest", output)
+        for url in ("https://cian.ru/one", "https://cian.ru/two"):
+            sent = self.conn.execute(
+                "SELECT sent_at FROM listings WHERE url=?",
+                (url,)).fetchone()[0]
+            self.assertIsNotNone(sent)
+        self.assertEqual(len(db_schema.pending(self.conn)), 0)
+        digest = daily_digest.load_digest(self.digest_path)
+        self.assertEqual(digest["count"], 2)
+        self.assertEqual(digest["total"], 2)
+        self.assertEqual(digest["over_limit"], 0)
+        self.assertEqual(sorted(item["url"] for item in digest["items"]),
+                         ["https://cian.ru/one", "https://cian.ru/two"])
+        self.assertEqual(len(digest["texts"]), 1)
+        self.assertIn("https://cian.ru/one", digest["texts"][0])
+        # повторный прогон: лот уже был в сводке, новых нет — файл не меняется
+        self.assertEqual(self.run_main()[0], 0)
+        self.assertEqual(daily_digest.load_digest(self.digest_path), digest)
+
+    def test_limit_leaves_the_rest_for_next_digest(self):
+        insert_listing(self.conn, "https://cian.ru/one")
+        insert_listing(self.conn, "https://cian.ru/two", city="Боброво")
+        code, output = self.run_main(["--limit", "1"])
+        self.assertEqual(code, 0)
+        self.assertIn("сверх лимита 1", output)
+        digest = daily_digest.load_digest(self.digest_path)
+        self.assertEqual((digest["count"], digest["over_limit"]), (1, 1))
+        self.assertEqual(unsent(self.conn), 1)
+
+
+class TestLoadDigest(unittest.TestCase):
+    def test_missing_or_broken_file_is_none(self):
+        tmp = tempfile.mkdtemp(prefix="digest_")
         try:
-            self.assertEqual(daily_digest.main([]), 0)
-            for url in ("https://cian.ru/one", "https://cian.ru/two"):
-                sent = conn.execute(
-                    "SELECT sent_at FROM listings WHERE url=?",
-                    (url,)).fetchone()[0]
-                self.assertIsNotNone(sent)
-            self.assertEqual(len(db_schema.pending(conn)), 0)
+            target = os.path.join(tmp, "digest.json")
+            self.assertIsNone(daily_digest.load_digest(target))
+            pathlib.Path(target).write_text("{не json", encoding="utf-8")
+            self.assertIsNone(daily_digest.load_digest(target))
+            # файл без карточек — тоже «сводки нет»
+            pathlib.Path(target).write_text('{"at": "t"}', encoding="utf-8")
+            self.assertIsNone(daily_digest.load_digest(target))
         finally:
-            daily_digest.BOT_TOKEN, daily_digest.CHAT_ID = old_tok, old_chat
-            daily_digest.DB_PATH, daily_digest.send_text = old_db, old_send
-            conn.close()
-            os.remove(path)
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

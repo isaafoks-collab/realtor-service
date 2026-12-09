@@ -5,6 +5,7 @@
 Детерминированный, без LLM. Запуск: python tools/skills-install.py [--dry]
 """
 import os
+import pathlib
 import re
 import shutil
 import stat
@@ -160,8 +161,7 @@ def main():
         lines.append("- имена: " + ", ".join(installed))
     if quarantined:
         lines.append("- в карантине: " + ", ".join(quarantined))
-    with open(REPORT, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+    pathlib.Path(REPORT).write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"установлено: {len(installed)}; карантин: {len(quarantined)}; отчёт: tools/skills-install-report.md")
 
 

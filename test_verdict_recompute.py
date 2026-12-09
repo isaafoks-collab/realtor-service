@@ -17,6 +17,7 @@ listings.json у них уже был полный оффер с userType=realto
 """
 import json
 import os
+import pathlib
 import shutil
 import sqlite3
 import subprocess
@@ -74,7 +75,7 @@ class ConverterRunCase(unittest.TestCase):
 
     @classmethod
     def convert(cls, listing, owners):
-        with open(cls.json_path, "w", encoding="utf-8") as handle:
+        with pathlib.Path(cls.json_path).open("w", encoding="utf-8") as handle:
             json.dump({"listings": {"900001": listing}, "owners": owners},
                       handle, ensure_ascii=False)
         env = dict(os.environ, PYTHONPATH=HERE, PYTHONUTF8="1")

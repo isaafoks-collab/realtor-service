@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import pathlib
 import shutil
 import sqlite3
 import subprocess
@@ -46,11 +47,11 @@ class LoadStoreCase(unittest.TestCase):
         tmp = tempfile.mkdtemp(prefix="j2db_store_")
         try:
             wrapped = os.path.join(tmp, "wrapped.json")
-            with open(wrapped, "w", encoding="utf-8") as handle:
+            with pathlib.Path(wrapped).open("w", encoding="utf-8") as handle:
                 json.dump({"listings": {"1": {"url": "https://a/1"}},
                            "owners": ["1", "1"]}, handle)
             bare = os.path.join(tmp, "bare.json")
-            with open(bare, "w", encoding="utf-8") as handle:
+            with pathlib.Path(bare).open("w", encoding="utf-8") as handle:
                 json.dump({"2": {"url": "https://a/2"}}, handle)
             listings, owners = json_to_db.load_store(wrapped)
             self.assertEqual(list(listings), ["1"])
@@ -67,7 +68,7 @@ class MainCase(unittest.TestCase):
         tmp = tempfile.mkdtemp(prefix="j2db_main_")
         try:
             store = os.path.join(tmp, "store.json")
-            with open(store, "w", encoding="utf-8") as handle:
+            with pathlib.Path(store).open("w", encoding="utf-8") as handle:
                 json.dump({"listings": {
                     "111": {"city": "Саратов", "price": 4500000, "rooms": 2,
                             "raw": {"totalArea": 38.5, "isByHomeowner": True}},

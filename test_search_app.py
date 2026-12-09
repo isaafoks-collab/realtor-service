@@ -7,6 +7,7 @@
 import json
 import datetime
 import os
+import pathlib
 import shutil
 import sqlite3
 import sys
@@ -14,9 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
-import urllib.error
 import urllib.parse
-import urllib.request
 from http.server import ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +25,7 @@ sys.path.insert(0, os.path.join(HERE, "scripts"))
 import backfill_enrich
 import db_schema
 import enrich
+import localclient
 import webapp
 
 CIAN_RAW = {
@@ -375,24 +375,21 @@ class TestHttp(unittest.TestCase):
 
     def test_api_search(self):
         city = urllib.parse.quote("Одинцово")
-        url = "http://127.0.0.1:%d/api/search?city=%s&limit=3" % (self.port, city)
-        with urllib.request.urlopen(url, timeout=10) as response:
-            self.assertEqual(response.status, 200)
-            payload = json.loads(response.read().decode("utf-8"))
+        reply = localclient.request(
+            self.port, "/api/search?city=%s&limit=3" % city)
+        self.assertEqual(reply.status, 200)
+        payload = reply.json()
         self.assertEqual(payload["count"], 1)
         self.assertEqual(payload["items"][0]["price"], 5000000)
 
     def test_api_rejects_bad_rooms(self):
-        url = "http://127.0.0.1:%d/api/search?rooms=abc" % self.port
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            urllib.request.urlopen(url, timeout=10)
-        self.assertEqual(ctx.exception.code, 400)
+        reply = localclient.request(self.port, "/api/search?rooms=abc")
+        self.assertEqual(reply.status, 400)
 
     def test_healthz(self):
-        url = "http://127.0.0.1:%d/healthz" % self.port
-        with urllib.request.urlopen(url, timeout=10) as response:
-            self.assertEqual(response.status, 200)
-            payload = json.loads(response.read().decode("utf-8"))
+        reply = localclient.request(self.port, "/healthz")
+        self.assertEqual(reply.status, 200)
+        payload = reply.json()
         self.assertEqual(payload["status"], "ok")
         self.assertEqual(payload["listings"], 1)
         self.assertIn(payload["journal_mode"], ("wal", "memory", "delete"))
@@ -411,11 +408,8 @@ class TestHttp(unittest.TestCase):
         conn.commit()
         conn.close()
         try:
-            with open(copy, "wb") as handle:
-                handle.write(b"copy")
-            url = "http://127.0.0.1:%d/healthz" % self.port
-            with urllib.request.urlopen(url, timeout=10) as response:
-                payload = json.loads(response.read().decode("utf-8"))
+            pathlib.Path(copy).write_bytes(b"copy")
+            payload = localclient.request(self.port, "/healthz").json()
             self.assertLess(payload["backup_age_h"], 1)
             self.assertEqual(payload["fresh_min"], 0.0)
             # старая копия = утренний прогон не работает: возраст честный
@@ -431,13 +425,9 @@ class TestHttp(unittest.TestCase):
         original = webapp.Handler.db_path
         webapp.Handler.db_path = os.path.join(self.tmp, "absent.db")
         try:
-            url = "http://127.0.0.1:%d/healthz" % self.port
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(url, timeout=10)
-            self.assertEqual(ctx.exception.code, 503)
-            payload = json.loads(ctx.exception.read().decode("utf-8"))
-            self.assertEqual(payload["status"], "error")
-            ctx.exception.close()
+            reply = localclient.request(self.port, "/healthz")
+            self.assertEqual(reply.status, 503)
+            self.assertEqual(reply.json()["status"], "error")
         finally:
             webapp.Handler.db_path = original
 
@@ -446,19 +436,17 @@ class TestHttp(unittest.TestCase):
         original = webapp.Handler.db_path
         webapp.Handler.db_path = os.path.join(self.tmp, "absent.db")
         try:
-            url = "http://127.0.0.1:%d/health" % self.port
-            with urllib.request.urlopen(url, timeout=10) as response:
-                self.assertEqual(response.status, 200)
-                self.assertEqual(response.read().decode("utf-8"), "ok")
+            reply = localclient.request(self.port, "/health")
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(reply.text(), "ok")
         finally:
             webapp.Handler.db_path = original
 
     def test_page(self):
         city = urllib.parse.quote("Одинцово")
-        url = "http://127.0.0.1:%d/?city=%s" % (self.port, city)
-        with urllib.request.urlopen(url, timeout=10) as response:
-            self.assertEqual(response.status, 200)
-            page = response.read().decode("utf-8")
+        reply = localclient.request(self.port, "/?city=%s" % city)
+        self.assertEqual(reply.status, 200)
+        page = reply.text()
         self.assertIn("5 000 000 ₽", page)
         self.assertIn("Одинцово", page)
 

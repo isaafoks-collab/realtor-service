@@ -30,6 +30,7 @@ PNGs are refused with a message: re-save the screenshot without interlacing.
 import argparse
 import json
 import math
+import pathlib
 import struct
 import sys
 import zlib
@@ -204,7 +205,7 @@ def write_png(path, width, height, rows):
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
 
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    with open(path, "wb") as fh:
+    with pathlib.Path(path).open("wb") as fh:
         fh.write(SIG + chunk(b"IHDR", ihdr) +
                  chunk(b"IDAT", zlib.compress(bytes(raw), 6)) +
                  chunk(b"IEND", b""))

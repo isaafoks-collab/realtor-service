@@ -100,10 +100,15 @@ def ensure_legacy_schema(conn):
     """)
     conn.commit()
     cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
-    for extra in ("floors_total", "source", "region",
-                  "phone", "phone_is_calltracking", "address", "photo_url"):
-        if extra not in cols:
-            conn.execute("ALTER TABLE listings ADD COLUMN %s" % extra)
+    # Тексты миграций — только из этого справочника (DDL в SQLite не
+    # параметризуется): в execute() попадает готовая строка, а не имя колонки.
+    migrations = {
+        extra: "ALTER TABLE listings ADD COLUMN %s" % extra
+        for extra in ("floors_total", "source", "region", "phone",
+                      "phone_is_calltracking", "address", "photo_url")}
+    for name, statement in migrations.items():
+        if name not in cols:
+            conn.execute(statement)
 
     # A4: метрики появления объявлений в конвейере (idempotent)
     db_schema.ensure(conn)

@@ -4,10 +4,11 @@
 Каналы — в data/social_channels.yml. Пост разбирается регэкспами
 (sources/social.py); сомнительные срабатывания идут в diagnostics.
 """
+import http.client
 import json
 import os
 import re
-import urllib.request
+import urllib.parse
 
 from sources.base import RawListing, SourceError
 from sources import social
@@ -39,18 +40,31 @@ def load_channels(path=CONFIG):
     return channels
 
 
+HOST = "t.me"
+
+
 def _http_get(url):
-    request = urllib.request.Request(url, headers={
-        "User-Agent": UA,
-        "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
-    })
+    """Страница превью канала. Адрес — только https://t.me/…: схему и хост
+    проверяем, соединение открываем с константой хоста."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.hostname != HOST:
+        raise SourceError("неожиданный адрес запроса: %s://%s" % (
+            parts.scheme, parts.hostname))
+    target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+    conn = http.client.HTTPSConnection(HOST, timeout=25)
     try:
-        with urllib.request.urlopen(request, timeout=25) as response:
-            if response.status != 200:
-                raise SourceError("HTTP %d" % response.status)
-            return response.read().decode("utf-8", "replace")
+        conn.request("GET", target, headers={
+            "User-Agent": UA,
+            "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+        })
+        response = conn.getresponse()
+        if response.status != 200:
+            raise SourceError("HTTP %d" % response.status)
+        return response.read().decode("utf-8", "replace")
     except Exception as error:  # noqa: BLE001 - источник может быть недоступен
         raise SourceError("%s: %s" % (type(error).__name__, error))
+    finally:
+        conn.close()
 
 
 def _photos_of(node):

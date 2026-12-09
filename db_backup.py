@@ -5,8 +5,13 @@
 Запуск: python db_backup.py <src> <dst>
 """
 import os
+import re
 import sqlite3
 import sys
+
+# Имя таблицы подставляется в текст запроса: допускаем только обычный
+# идентификатор (буквы, цифры, подчёркивание, не с цифры).
+_IDENT_OK = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def backup_strict(src, dst):
@@ -34,6 +39,21 @@ def tables(conn):
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
 
 
+def _table_ok(name):
+    """Имя таблицы подставляется в текст запроса: годится только обычный
+    идентификатор (буквы, цифры, подчёркивание, не с цифры)."""
+    return _IDENT_OK.fullmatch(name) is not None
+
+
+def _count_sql(name):
+    return "SELECT COUNT(*) FROM %s" % name
+
+
+def _last_row_sql(name):
+    return ("SELECT * FROM %s WHERE rowid=(SELECT MAX(rowid) FROM %s)"
+            % (name, name))
+
+
 def verify(src, dst):
     """True: копия восстанавливает данные и целостна."""
     src_conn = sqlite3.connect(src)
@@ -48,14 +68,18 @@ def verify(src, dst):
         if src_tables - dst_tables:
             return False
         for name in src_tables:
-            src_count = src_conn.execute("SELECT COUNT(*) FROM %s" % name).fetchone()[0]
-            dst_count = dst_conn.execute("SELECT COUNT(*) FROM %s" % name).fetchone()[0]
+            # имя таблицы нельзя передать параметром: необычное имя — копия
+            # считается непроверенной
+            if not _table_ok(name):
+                return False
+            count_sql = _count_sql(name)
+            last_sql = _last_row_sql(name)
+            src_count = src_conn.execute(count_sql).fetchone()[0]
+            dst_count = dst_conn.execute(count_sql).fetchone()[0]
             if src_count != dst_count:
                 return False
-            last_src = src_conn.execute(
-                "SELECT * FROM %s WHERE rowid=(SELECT MAX(rowid) FROM %s)" % (name, name)).fetchone()
-            last_dst = dst_conn.execute(
-                "SELECT * FROM %s WHERE rowid=(SELECT MAX(rowid) FROM %s)" % (name, name)).fetchone()
+            last_src = src_conn.execute(last_sql).fetchone()
+            last_dst = dst_conn.execute(last_sql).fetchone()
             if last_src != last_dst:
                 return False
         return True

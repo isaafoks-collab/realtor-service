@@ -1,4 +1,5 @@
 from playwright.sync_api import sync_playwright
+import pathlib
 import re
 
 def log(*a):
@@ -22,8 +23,8 @@ with sync_playwright() as p:
     log("url:", page.url)
     try:
         html = page.content()
-        with open("opencode/misc/mistral_login.html", "w", encoding="utf-8") as f:
-            f.write(html)
+        pathlib.Path("opencode/misc/mistral_login.html").write_text(
+            html, encoding="utf-8")
         links = re.findall(r'href="([^"]+)"', html)
         log("--- links ---")
         for l in set(links):

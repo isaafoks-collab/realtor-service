@@ -8,6 +8,7 @@ backfill_contacts гоняются во временной папке. Ниче�
 """
 import json
 import os
+import pathlib
 import shutil
 import sqlite3
 import subprocess
@@ -231,8 +232,8 @@ class TestJsonToDbPipeline(unittest.TestCase):
             "y_7209998588639391466": parser_yandex.extract(YANDEX_OFFER,
                                                            "Саратов"),
         }, "owners": []}
-        with open(os.path.join(cls.tmp, "data", "listings.json"), "w",
-                  encoding="utf-8") as f:
+        store_path = os.path.join(cls.tmp, "data", "listings.json")
+        with pathlib.Path(store_path).open("w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False)
         con = sqlite3.connect(os.path.join(cls.tmp, "listings.db"))
         con.execute(OLD_TABLE_SQL)
@@ -336,8 +337,8 @@ class TestJsonToDbPipeline(unittest.TestCase):
             "111": {"city": "Саратов", "raw": {}},
             "222": {"city": "Саратов", "raw": {}},
         }, "owners": []}
-        with open(os.path.join(self.tmp, "data", "listings.json"), "w",
-                  encoding="utf-8") as f:
+        store_path = os.path.join(self.tmp, "data", "listings.json")
+        with pathlib.Path(store_path).open("w", encoding="utf-8") as f:
             json.dump(empty, f, ensure_ascii=False)
         env = dict(os.environ, PYTHONPATH=HERE, PYTHONUTF8="1")
         res = subprocess.run([sys.executable, os.path.join(HERE,

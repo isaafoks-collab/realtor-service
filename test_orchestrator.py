@@ -2,6 +2,7 @@
 """Тесты оркестратора. Запуск: python -m unittest test_orchestrator"""
 import io
 import os
+import pathlib
 import subprocess
 import sys
 import tempfile
@@ -54,8 +55,7 @@ class TestEnsureRequirements(unittest.TestCase):
     def test_keeps_existing_file_untouched(self):
         with tempfile.TemporaryDirectory() as root:
             path = os.path.join(root, "requirements.txt")
-            with open(path, "w", encoding="utf-8") as f:
-                f.write("myownpkg==1.0.0\n")
+            pathlib.Path(path).write_text("myownpkg==1.0.0\n", encoding="utf-8")
             created = orchestrator.ensure_requirements(root)
             self.assertFalse(created)
             with open(path, encoding="utf-8") as f:
@@ -68,8 +68,7 @@ class TestRunScript(unittest.TestCase):
 
     def test_captures_success(self):
         script = os.path.join(self.root, "ok.py")
-        with open(script, "w", encoding="utf-8") as f:
-            f.write('print("Всё хорошо")\n')
+        pathlib.Path(script).write_text('print("Всё хорошо")\n', encoding="utf-8")
         step, _ = run_raw(orchestrator.run_script, "ok.py", self.root)
         self.assertFalse(step["skipped"])
         self.assertEqual(step["returncode"], 0)
@@ -78,16 +77,14 @@ class TestRunScript(unittest.TestCase):
 
     def test_reports_failure(self):
         script = os.path.join(self.root, "fail.py")
-        with open(script, "w", encoding="utf-8") as f:
-            f.write("import sys; sys.exit(3)\n")
+        pathlib.Path(script).write_text('import sys; sys.exit(3)\n', encoding="utf-8")
         step, _ = run_raw(orchestrator.run_script, "fail.py", self.root)
         self.assertEqual(step["returncode"], 3)
         self.assertFalse(step["ok"])
 
     def test_reports_timeout(self):
         script = os.path.join(self.root, "slow.py")
-        with open(script, "w", encoding="utf-8") as f:
-            f.write("import time; time.sleep(5)\n")
+        pathlib.Path(script).write_text('import time; time.sleep(5)\n', encoding="utf-8")
         step, _ = run_raw(orchestrator.run_script, "slow.py", self.root, timeout=1)
         self.assertTrue(step["timed_out"])
         self.assertFalse(step["ok"])
@@ -101,22 +98,20 @@ class TestRunScript(unittest.TestCase):
 class TestCollectTestResults(unittest.TestCase):
     def test_counts_passed_and_failed(self):
         root = tempfile.mkdtemp()
-        with open(os.path.join(root, "test_good.py"), "w", encoding="utf-8") as f:
-            f.write(
-                "import unittest\n"
-                "class TestGood(unittest.TestCase):\n"
-                "    def test_a(self):\n"
-                "        self.assertTrue(True)\n"
-                "    def test_b(self):\n"
-                "        self.assertTrue(True)\n"
-            )
-        with open(os.path.join(root, "test_bad.py"), "w", encoding="utf-8") as f:
-            f.write(
-                "import unittest\n"
-                "class TestBad(unittest.TestCase):\n"
-                "    def test_c(self):\n"
-                "        self.fail('ожидаемо падает')\n"
-            )
+        pathlib.Path(root, "test_good.py").write_text(
+            "import unittest\n"
+            "class TestGood(unittest.TestCase):\n"
+            "    def test_a(self):\n"
+            "        self.assertTrue(True)\n"
+            "    def test_b(self):\n"
+            "        self.assertTrue(True)\n",
+            encoding="utf-8")
+        pathlib.Path(root, "test_bad.py").write_text(
+            "import unittest\n"
+            "class TestBad(unittest.TestCase):\n"
+            "    def test_c(self):\n"
+            "        self.fail('ожидаемо падает')\n",
+            encoding="utf-8")
         res, _ = run_raw(orchestrator.collect_test_results, root)
         self.assertEqual(res["tool"], "unittest")
         self.assertEqual(res["failed"], 1)
@@ -158,8 +153,7 @@ class TestFindIssues(unittest.TestCase):
 
     def test_flags_token_named_file_in_root(self):
         root = tempfile.mkdtemp()
-        with open(os.path.join(root, "токены.txt"), "w", encoding="utf-8") as f:
-            f.write("x")
+        pathlib.Path(root, "токены.txt").write_text("x", encoding="utf-8")
         issues, _ = run_raw(orchestrator.find_issues, root,
                             {"tool": "unittest", "ok": True, "passed": 1, "failed": 0, "errors": 0}, [])
         self.assertTrue(any("токены.txt" in i for i in issues))
@@ -168,8 +162,7 @@ class TestFindIssues(unittest.TestCase):
 class TestReport(unittest.TestCase):
     def test_build_report_contains_all_sections(self):
         root = tempfile.mkdtemp()
-        with open(os.path.join(root, "parser_cian.py"), "w", encoding="utf-8") as f:
-            f.write("# скрипт\n")
+        pathlib.Path(root, "parser_cian.py").write_text("# скрипт\n", encoding="utf-8")
         test_res = {"tool": "unittest", "ok": True, "passed": 3, "failed": 0, "errors": 0}
         step = {"name": "check_cities.py", "skipped": True, "reason": "файл не найден",
                 "ok": False, "returncode": None, "timed_out": False}

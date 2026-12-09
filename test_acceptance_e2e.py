@@ -13,6 +13,7 @@
 import datetime
 import json
 import os
+import pathlib
 import shutil
 import sqlite3
 import subprocess
@@ -20,8 +21,6 @@ import sys
 import tempfile
 import threading
 import unittest
-import urllib.error
-import urllib.request
 from http.server import ThreadingHTTPServer
 
 os.environ.setdefault("BOT_TOKEN", "123456:TEST-NOT-A-REAL-TOKEN")
@@ -30,6 +29,7 @@ import access
 import bot
 import daily_digest
 import db_schema
+import localclient
 import parser_yandex
 import runner
 import vitrina_gen
@@ -77,8 +77,8 @@ class AcceptanceCase(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="acceptance_")
         os.makedirs(os.path.join(cls.tmp, "data"))
-        with open(os.path.join(cls.tmp, "data", "listings.json"), "w",
-                  encoding="utf-8") as handle:
+        store = os.path.join(cls.tmp, "data", "listings.json")
+        with pathlib.Path(store).open("w", encoding="utf-8") as handle:
             json.dump(payload(), handle, ensure_ascii=False)
         cls.db = os.path.join(cls.tmp, "listings.db")
         cls.old_access = (access.DB_PATH, os.environ.get("ACCESS_LOG"))
@@ -116,30 +116,20 @@ class AcceptanceCase(unittest.TestCase):
 
     @classmethod
     def login(cls):
-        request = urllib.request.Request(
-            "http://127.0.0.1:%d/api/app/session" % cls.port,
-            data=json.dumps({"code": CODE}).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(request, timeout=10) as response:
-            return response.headers.get("Set-Cookie").split(";")[0]
+        reply = localclient.request(cls.port, "/api/app/session", method="POST",
+                                    body={"code": CODE})
+        return reply.headers.get("Set-Cookie").split(";")[0]
 
     @classmethod
     def app_get(cls, path):
-        request = urllib.request.Request(
-            "http://127.0.0.1:%d%s" % (cls.port, path),
-            headers={"Cookie": cls.cookie})
-        with urllib.request.urlopen(request, timeout=10) as response:
-            return json.loads(response.read().decode("utf-8"))
+        reply = localclient.request(cls.port, path, headers={"Cookie": cls.cookie})
+        return reply.json()
 
     @classmethod
     def app_post(cls, path, body):
-        request = urllib.request.Request(
-            "http://127.0.0.1:%d%s" % (cls.port, path),
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Cookie": cls.cookie},
-            method="POST")
-        with urllib.request.urlopen(request, timeout=10) as response:
-            return json.loads(response.read().decode("utf-8"))
+        reply = localclient.request(cls.port, path, method="POST", body=body,
+                                    headers={"Cookie": cls.cookie})
+        return reply.json()
 
     def verdict(self, url):
         row = self.session.execute(

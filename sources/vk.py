@@ -4,6 +4,7 @@
 Без токена источник честно отдаёт blocked:needs_token (TASK.md).
 Интерфейс fetch(city) готов; включается, когда появится токен.
 """
+import http.client
 import json
 import os
 import urllib.parse
@@ -35,15 +36,29 @@ def load_groups(path=CONFIG):
     return groups
 
 
+API_HOST = "api.vk.com"
+
+
 def _http_json(url, params):
-    query = urllib.parse.urlencode(params)
-    request = urllib.request.Request("%s?%s" % (url, query),
-                                     headers={"User-Agent": UA})
+    """Запрос к API ВК. Адрес — только https://api.vk.com (проверяем схему
+    и хост, соединение открываем с константой хоста); параметры вместе
+    с токеном идут в теле POST, а не в адресе."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.hostname != API_HOST:
+        raise SourceError("неожиданный адрес запроса: %s://%s" % (
+            parts.scheme, parts.hostname))
+    body = urllib.parse.urlencode(params)
+    conn = http.client.HTTPSConnection(API_HOST, timeout=25)
     try:
-        with urllib.request.urlopen(request, timeout=25) as response:
-            return json.loads(response.read().decode("utf-8", "replace"))
+        conn.request("POST", parts.path or "/", body=body, headers={
+            "User-Agent": UA,
+            "Content-Type": "application/x-www-form-urlencoded"})
+        response = conn.getresponse()
+        return json.loads(response.read().decode("utf-8", "replace"))
     except Exception as error:  # noqa: BLE001
         raise SourceError("%s: %s" % (type(error).__name__, error))
+    finally:
+        conn.close()
 
 
 def _photos(item):

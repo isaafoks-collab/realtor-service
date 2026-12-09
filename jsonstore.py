@@ -11,6 +11,7 @@
 """
 import json
 import os
+import pathlib
 import time
 
 EMPTY = {"listings": {}, "owners": []}
@@ -18,7 +19,7 @@ EMPTY = {"listings": {}, "owners": []}
 
 def dump_atomic(path, obj, indent=None):
     tmp = "%s.tmp" % path
-    with open(tmp, "w", encoding="utf-8") as handle:
+    with pathlib.Path(tmp).open("w", encoding="utf-8") as handle:
         json.dump(obj, handle, ensure_ascii=False, indent=indent)
         handle.flush()
         os.fsync(handle.fileno())

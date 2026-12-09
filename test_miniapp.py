@@ -14,13 +14,12 @@ import tempfile
 import threading
 import time
 import unittest
-import urllib.error
 import urllib.parse
-import urllib.request
 from http.server import ThreadingHTTPServer
 
 import access
 import db_schema
+import localclient
 import miniapp
 import webapp
 
@@ -95,36 +94,24 @@ class MiniAppCase(unittest.TestCase):
             os.environ["ACCESS_LOG"] = cls.old_access_log
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    # --- HTTP-помощники ------------------------------------------------------
+    # --- HTTP-помощники (наш же сервер на 127.0.0.1 — localclient) ----------
+    @staticmethod
+    def _reply(reply):
+        text = reply.text()
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = text
+        return reply.status, data, reply.headers.get("Set-Cookie")
+
     def get(self, path, cookie=None):
-        request = urllib.request.Request(
-            "http://127.0.0.1:%d%s" % (self.port, path),
-            headers={"Cookie": cookie} if cookie else {})
-        return self._open(request)
+        headers = {"Cookie": cookie} if cookie else {}
+        return self._reply(localclient.request(self.port, path, headers=headers))
 
     def post(self, path, payload, cookie=None):
-        body = json.dumps(payload).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
-        if cookie:
-            headers["Cookie"] = cookie
-        request = urllib.request.Request(
-            "http://127.0.0.1:%d%s" % (self.port, path), data=body,
-            headers=headers, method="POST")
-        return self._open(request)
-
-    @staticmethod
-    def _open(request):
-        try:
-            response = urllib.request.urlopen(request, timeout=10)
-        except urllib.error.HTTPError as error:
-            response = error
-        with response:
-            text = response.read().decode("utf-8")
-            try:
-                data = json.loads(text)
-            except ValueError:
-                data = text
-            return response.status, data, response.headers.get("Set-Cookie")
+        headers = {"Cookie": cookie} if cookie else {}
+        return self._reply(localclient.request(
+            self.port, path, method="POST", body=payload, headers=headers))
 
     def login(self):
         status, body, cookie = self.post("/api/app/session", {"code": CODE})

@@ -35,6 +35,7 @@ import csv
 import datetime as _dt
 import json
 import os
+import pathlib
 import re
 import sys
 
@@ -299,8 +300,7 @@ def main(argv=None):
         return 0
     text = render(result, dropped, dupes)
     if args.out:
-        with open(args.out, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        pathlib.Path(args.out).write_text(text, encoding="utf-8")
         print("wrote %s" % args.out)
     else:
         sys.stdout.write(text)

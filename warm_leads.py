@@ -72,8 +72,7 @@ LINK_COLUMNS = (
     "link_via TEXT",        # ref — по ссылке из заявки, pick — собственник выбрал карточку
 )
 
-LEAD_COLUMNS = ("id, user_id, username, city, rooms, area, floor, price_wish, "
-                "deadline, status, created_at, contact_phone, contact_via, "
+LEAD_COLUMNS = ("id, user_id, username, city, rooms, area, floor, price_wish, "                "deadline, status, created_at, contact_phone, contact_via, "
                 "consent_at, address, listing_ref, listing_id, linked_at, "
                 "link_via")
 
@@ -104,14 +103,21 @@ def format_phone(phone):
     return phone
 
 
+# Тексты миграций собираются один раз при импорте — и только из справочников
+# колонок этого модуля (DDL в SQLite не параметризуется): в execute() попадает
+# готовая строка из этого словаря, а не имя колонки.
+_MIGRATIONS = {decl.split()[0]: "ALTER TABLE leads ADD COLUMN %s" % decl
+               for decl in CONTACT_COLUMNS + LINK_COLUMNS}
+
+
 def _conn(path):
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute(_SCHEMA)
     cols = [row[1] for row in conn.execute("PRAGMA table_info(leads)")]
-    for decl in CONTACT_COLUMNS + LINK_COLUMNS:
-        if decl.split()[0] not in cols:
-            conn.execute("ALTER TABLE leads ADD COLUMN %s" % decl)
+    for name, statement in _MIGRATIONS.items():
+        if name not in cols:
+            conn.execute(statement)
     conn.commit()
     return conn
 

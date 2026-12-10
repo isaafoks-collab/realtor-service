@@ -8,22 +8,64 @@
   * load_store — битый файл не роняет работу: целые записи из него спасаются,
     обрывок откладывается рядом (.corrupt-<время>); не спаслось ничего —
     начинаем с пустого буфера.
+
+10.12.2026: временное имя было одно на всех, и два писателя, закончившие
+запись одновременно (конвейер и утренний прогон), писали в один файл —
+на месте оказывался нечитаемый буфер. Теперь временный файл — свой у
+каждого писателя.
 """
+import itertools
 import json
 import os
 import pathlib
 import time
 
 EMPTY = {"listings": {}, "owners": []}
+# запись буфера занимает секунды; временный файл старше — писателя убили
+# посреди записи (перезапуск деплоя), на диске VPS такой обрывок стоит 100 МБ
+STALE_SEC = 600
+
+_SEQ = itertools.count()
+
+
+def _drop_stale_tmp(path):
+    """Убирает временные файлы, которые никто не дописывает: прежнее общее
+    имя (<файл>.tmp — его больше никто не пишет) и файлы старше STALE_SEC.
+    Файл живого писателя не трогается."""
+    folder = os.path.dirname(os.path.abspath(path))
+    prefix = os.path.basename(path) + "."
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    now = time.time()
+    for name in names:
+        if not name.endswith(".tmp") or not name.startswith(prefix):
+            continue
+        full = os.path.join(folder, name)
+        try:
+            if name == prefix + "tmp" or now - os.path.getmtime(full) > STALE_SEC:
+                os.remove(full)
+        except OSError:
+            pass  # уже убран другим писателем
 
 
 def dump_atomic(path, obj, indent=None):
-    tmp = "%s.tmp" % path
-    with pathlib.Path(tmp).open("w", encoding="utf-8") as handle:
-        json.dump(obj, handle, ensure_ascii=False, indent=indent)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
+    """Запись во временный файл и rename: на месте всегда либо прежний
+    файл, либо новый целиком. Временный файл — свой у каждого писателя
+    (<файл>.<pid>.<номер>.tmp), поэтому одновременные писатели не портят
+    друг другу файл: остаётся целиком тот, что закончил последним."""
+    _drop_stale_tmp(path)
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), next(_SEQ))
+    try:
+        with pathlib.Path(tmp).open("w", encoding="utf-8") as handle:
+            json.dump(obj, handle, ensure_ascii=False, indent=indent)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        pathlib.Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def salvage(path):

@@ -143,6 +143,22 @@ class MorningCase(unittest.TestCase):
         self.assertLess(text.index("db_backup.py listings.db"),
                         text.index("daily_digest.py\n"))
 
+    def test_morning_parse_yields_to_running_runner(self):
+        # 10.12.2026: сбор идёт круглосуточно в realtor-runner, а утренний прогон
+        # собирал второй раз — оба писали один буфер data/listings.json, файл
+        # оказывался нечитаемым, и прогон падал до копии базы. Пока конвейер
+        # работает, разбор в прогоне пропущен; без конвейера — как прежде.
+        with open(os.path.join(HERE, "deploy", "morning.sh"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        guard = text.index("if systemctl is-active --quiet realtor-runner")
+        parse = text.index("$PY orchestrator.py parse")
+        backup = text.index("db_backup.py listings.db")
+        self.assertLess(guard, parse)
+        self.assertLess(parse, backup)
+        self.assertIn("шаг пропущен", text[guard:parse])
+        self.assertIn("then", text[guard:parse].splitlines()[0])
+
 
 class DraftsCase(unittest.TestCase):
     def test_unit_and_nginx_drafts_exist(self):

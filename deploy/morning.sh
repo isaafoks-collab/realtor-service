@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Утренний прогон realtor на VPS (unit realtor-morning.service, таймер 07:00 МСК):
-# parse → копия базы → daily_digest → витрина. Падение разбора — тревога в
-# ленту на сайте (alerts.py, страница /status). Сбой сводки — предупреждение
-# в журнале, прогон завершается без ошибки. Telegram не используется (09.12.2026).
+# копия базы → daily_digest → витрина. Разбор (parse) — только если конвейер
+# realtor-runner не работает: иначе сбор идёт в нём, круглосуточно. Падение
+# разбора — тревога в ленту на сайте (alerts.py, страница /status). Сбой
+# сводки — предупреждение в журнале, прогон завершается без ошибки. Telegram
+# не используется (09.12.2026).
 set -u
 cd /opt/realtor-service
 PY=/opt/realtor-service/venv/bin/python3
@@ -17,11 +19,19 @@ notify_fail() {
 alerts.add('[СБОЙ] утренний прогон на VPS: ' + os.environ['MORNING_MSG'] + '. Лог: journalctl -u realtor-morning', source='morning')" || true
 }
 
-$PY orchestrator.py parse
-rc=$?
-if [ "$rc" -ne 0 ]; then
-  notify_fail "parse rc=$rc"
-  exit "$rc"
+# Разбор — только когда конвейера нет. С 10.12.2026 сбор идёт круглосуточно в
+# realtor-runner, и второй сбор здесь только мешал: оба писали один буфер
+# data/listings.json (10.12 буфер оказался нечитаемым, прогон пал до копии
+# базы), а лимит запросов ЦИАН и Яндекса тратился впустую.
+if systemctl is-active --quiet realtor-runner; then
+  echo "morning: разбор делает конвейер (realtor-runner) — шаг пропущен"
+else
+  $PY orchestrator.py parse
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    notify_fail "parse rc=$rc"
+    exit "$rc"
+  fi
 fi
 
 # Копия базы вместо ночного коммита в git (база в git больше не хранится —

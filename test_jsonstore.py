@@ -11,6 +11,8 @@ import contextlib
 import pathlib
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 
 import jsonstore
@@ -86,6 +88,67 @@ class JsonStoreCase(unittest.TestCase):
         store = jsonstore.load_store(self.path)
         self.assertEqual(store["listings"]["y_1"]["raw"]["s"],
                          'текст, с "кавычками"')
+
+
+class ConcurrentWritersCase(unittest.TestCase):
+    """Два писателя одного буфера (10.12.2026: конвейер и утренний прогон
+    закончили запись одновременно — на месте оказался нечитаемый файл)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="jsonstore_race_")
+        self.path = os.path.join(self.tmp, "listings.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def payload(tag, size):
+        text = "описание объявления, %s %d " % (tag, size) * 60
+        return {"listings": {"%s_%d" % (tag, i): {"city": "Одинцово",
+                                                  "description": text}
+                             for i in range(size)},
+                "owners": []}
+
+    def test_two_writers_at_once_leave_a_whole_file(self):
+        first = self.payload("a", 3000)
+        second = self.payload("b", 4500)
+        for _ in range(3):
+            errors, start = [], threading.Barrier(2)
+
+            def write(obj):
+                try:
+                    start.wait(timeout=10)
+                    jsonstore.dump_atomic(self.path, obj)
+                except Exception as error:  # у второго забрали его файл
+                    errors.append(error)
+
+            threads = [threading.Thread(target=write, args=(obj,))
+                       for obj in (first, second)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=60)
+            self.assertEqual(errors, [])
+            with open(self.path, encoding="utf-8") as handle:
+                store = json.load(handle)
+            self.assertIn(store, (first, second))
+            self.assertEqual(glob.glob(self.path + "*"), [self.path])
+
+    def test_tmp_of_killed_writer_is_removed(self):
+        # прежнее общее имя .tmp; файл писателя, убитого час назад посреди
+        # записи (перезапуск деплоя); файл соседа, который дописывает сейчас
+        legacy = pathlib.Path(self.path + ".tmp")
+        stale = pathlib.Path("%s.999999.0.tmp" % self.path)
+        fresh = pathlib.Path("%s.999998.0.tmp" % self.path)
+        for item in (legacy, stale, fresh):
+            item.write_text("обрывок", encoding="utf-8")
+        old = time.time() - 3600
+        os.utime(stale, (old, old))
+        jsonstore.dump_atomic(self.path, STORE)
+        self.assertFalse(legacy.exists())
+        self.assertFalse(stale.exists())
+        self.assertTrue(fresh.exists())
+        self.assertEqual(jsonstore.load_store(self.path), STORE)
 
 
 class RunnerCycleCase(unittest.TestCase):

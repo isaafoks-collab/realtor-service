@@ -5,11 +5,15 @@ from datetime import datetime, timezone
 from httpclient import fetch_with_backoff, pause, session as make_session
 from cities import cities_to_collect
 import jsonstore
+import geo
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 CAT_MAP = {"OWNER": (True, 0), "AGENT": (False, 2),
            "PRIVATE_AGENT": (False, 1), "DEVELOPER": (False, 0)}
+# rgid Москвы в гео-словаре Яндекса (на любой странице — geo.rgidMsk): у
+# московского объявления location.populatedRgid равен ему.
+MSK_RGID = 587795
 
 MAJOR_SLUGS = {
     "Москва": "moskva", "Санкт-Петербург": "sankt-peterburg",
@@ -36,7 +40,9 @@ def slug_for(city):
             out += TRANSLIT.get(ch, "")
     return out
 
-def parse_state(html):
+def parse_root(html):
+    """Корень window.INITIAL_STATE страницы каталога — гео страницы и
+    офферы; None, если состояния на странице нет."""
     pos = html.find("window.INITIAL_STATE = ")
     if pos < 0:
         pos = html.find("window.INITIAL_STATE=")
@@ -46,6 +52,10 @@ def parse_state(html):
     while html[start] in " \t":
         start += 1
     obj, _ = json.JSONDecoder().raw_decode(html[start:])
+    return obj
+
+def offers_of(root):
+    """Офферы из состояния страницы."""
     found = []
     def walk(node, depth=0):
         if depth > 14 or len(found) >= 300:
@@ -58,8 +68,12 @@ def parse_state(html):
         elif isinstance(node, list):
             for v in node:
                 walk(v, depth + 1)
-    walk(obj)
+    walk(root)
     return found
+
+def parse_state(html):
+    root = parse_root(html)
+    return offers_of(root) if root is not None else None
 
 def dig(d, *keys):
     for k in keys:
@@ -144,6 +158,49 @@ def captcha_hit(resp):
     return bool(m and m.group(1).strip().startswith("Вы не робот"))
 
 
+def page_is_foreign(root, city, final_url=""):
+    """Почему страницу каталога, полученную для города, записывать нельзя
+    ('' — страница его). Яндекс на слог города без своей страницы отдаёт
+    чужой каталог: staraya-kupavna, sergeev-posad и yubileyniy перенаправляют
+    на Москву, «Юбилейный» одно время был Калугой — московские объявления
+    попадали в базу под чужим именем (10.12.2026)."""
+    if "/moskva/" in final_url and geo.name_key(city) != "москва":
+        return "Яндекс перенаправил на каталог Москвы (%s)" % final_url.split("?")[0]
+    page_geo = root.get("geo") if isinstance(root, dict) else None
+    if not isinstance(page_geo, dict):
+        return ""
+    msk = page_geo.get("rgidMsk") or MSK_RGID
+    is_moscow = (page_geo.get("isMsk") is True or page_geo.get("rgid") == msk
+                 or geo.name_key(page_geo.get("name")) == "москва")
+    if geo.name_key(city) == "москва":
+        return "" if is_moscow else "Яндекс отдал каталог не Москвы (geo.name=%r)" % \
+            page_geo.get("name")
+    if is_moscow:
+        return "Яндекс отдал каталог Москвы (geo.name=%r)" % page_geo.get("name")
+    if geo.name_key(geo.CITY_REGION.get(city)) == "московская область":
+        # у города Подмосковья среди субъектов страницы должна быть Московская область
+        parents = [p for p in page_geo.get("parents") or [] if isinstance(p, dict)]
+        subjects = [geo.name_key(p.get("name")) for p in parents
+                    if str(p.get("type") or "") == "SUBJECT_FEDERATION"
+                    and geo.name_key(p.get("name")) != "москва и мо"]
+        if subjects and subjects[0] != "московская область":
+            return "каталог принадлежит субъекту «%s», а город — в Московской области" % \
+                subjects[0]
+    return ""
+
+def offer_is_moscow(o, rec, city, msk_rgid=MSK_RGID):
+    """Объявление лежит в Москве, а собрали его для другого города: так его
+    отметил сам Яндекс (location.populatedRgid = rgid Москвы); запас — адрес
+    называет Москву или её район."""
+    if geo.name_key(city) == "москва":
+        return False
+    loc = o.get("location") if isinstance(o.get("location"), dict) else {}
+    if loc.get("populatedRgid") == msk_rgid:
+        return True
+    return bool(geo.foreign_moscow(loc.get("geocoderAddress") or "", city)
+                or geo.foreign_moscow(rec.get("address") or "", city))
+
+
 def collect_cities(targets, data, log=print, stats=None):
     """Сбор по городам. stats (по желанию) — счётчики для статуса: «pages» —
     успешных страниц, «blocked» — капч, «skipped» — сетевых и HTTP-сбоев."""
@@ -186,12 +243,29 @@ def collect_cities(targets, data, log=print, stats=None):
                     blocked.append(city)
                 pause(6)
                 continue
-            offers = parse_state(r.text)
-            uniq = {}
-            for o in offers or []:
+            root = parse_root(r.text)
+            reason = page_is_foreign(root, city, getattr(r, "url", ""))
+            if reason:
+                log("[БЛОК] %s (%s): %s; объявления не записаны" % (city, tag, reason))
+                stats["foreign_pages"] = stats.get("foreign_pages", 0) + 1
+                pause(6)
+                continue
+            page_geo = root.get("geo") if isinstance(root, dict) else None
+            msk_rgid = (page_geo.get("rgidMsk") if isinstance(page_geo, dict) else None) \
+                or MSK_RGID
+            uniq, foreign = {}, 0
+            for o in offers_of(root) if root is not None else []:
                 rec = extract(o, city)
                 if rec and rec["id"] not in uniq:
+                    # московское объявление в каталоге города Подмосковья — чужое
+                    if offer_is_moscow(o, rec, city, msk_rgid):
+                        foreign += 1
+                        continue
                     uniq[rec["id"]] = rec
+            if foreign:
+                stats["foreign"] = stats.get("foreign", 0) + foreign
+                log("[ОЧИСТКА] %s (%s): пропущено московских объявлений — %d" % (
+                    city, tag, foreign))
             new = 0
             for rid, rec in uniq.items():
                 if rid not in data["listings"]:

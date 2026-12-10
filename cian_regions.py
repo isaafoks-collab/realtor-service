@@ -12,9 +12,16 @@ API search-offers-desktop принимает регион числом (jsonQuer
 
 Города без своего региона в файл не попадают и не собираются.
 
+Хлебных крошек для проверки мало: id Асбеста ЦИАН объявляет «Недвижимость в
+Екатеринбурге», и три мегаполиса собирались по id соседних городов
+(10.12.2026). Регион считается подтверждённым, когда адреса офферов называют
+нужный город и ни один — другой город-хаб.
+
     python cian_regions.py            # дообнаружить недостающие и записать
     python cian_regions.py --check    # только показать, каких городов нет
+    python cian_regions.py --verify   # проверить все регионы адресами офферов
 """
+import collections
 import json
 import os
 import re
@@ -22,7 +29,8 @@ import sys
 
 from cities import MOSCOW_OBLAST, SARATOV_OBLAST
 from httpclient import fetch_with_backoff, pause, session
-from parser_cian import API_URL, BASE_HEADERS, json_query
+import geo
+from parser_cian import API_URL, BASE_HEADERS, json_query, offers_of
 import jsonstore
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -36,8 +44,9 @@ MOSCOW_OBLAST_ID = 4593
 SARATOV_OBLAST_ID = 4609
 # ЦИАН называет поиск по городскому округу, а не по его центру
 RENAMED = {"Видное": "Ленинском", "Ногинск": "Богородском"}
-KNOWN = {"Москва": 1, "Санкт-Петербург": 2, "Екатеринбург": 4777, "Казань": 4659,
-         "Новосибирск": 4821, "Краснодар": 4820}
+# id из гео-словаря ЦИАН; проверены адресами офферов (--verify, 10.12.2026)
+KNOWN = {"Москва": 1, "Санкт-Петербург": 2, "Екатеринбург": 4743, "Казань": 4777,
+         "Новосибирск": 4897, "Краснодар": 4820}
 
 
 def store_path():
@@ -96,26 +105,41 @@ def region_for(city, geo):
     return hits[0] if len(hits) == 1 else None
 
 
-def stem(word):
-    """Начало слова без регистра и разницы е/ё: «Химках» -> «химк»."""
-    return word.strip().lower().replace("ё", "е")[:4]
-
-
-def title_matches(title, city):
-    """Хлебные крошки ЦИАН склоняют названия («в Химках», «в Старой Купавне») —
-    сравниваем основы слов. Для городов — центров округов ЦИАН называет округ
-    («в Ленинском» для Видного) — это справочник RENAMED."""
-    text = str(title or "").lower().replace("ё", "е")
-    if all(stem(part) in text for part in city.replace("-", " ").split()):
+def address_names_city(address, city):
+    """Адрес называет этот город: «Одинцово» есть в «Россия, Московская
+    область, Одинцовский городской округ, …»; для городов — центров округов
+    хватает названия округа (RENAMED)."""
+    text = geo.name_key(address)
+    if all(geo.name_key(part)[:4] in text for part in city.replace("-", " ").split()):
         return True
-    renamed = RENAMED.get(city)
-    return bool(renamed) and stem(renamed) in text
+    renamed = geo.name_key(RENAMED.get(city, ""))
+    return bool(renamed) and renamed[:4] in text
+
+
+def offers_in_city(offers, city):
+    """(свои, чужие, самый частый чужой пункт): адреса офферов называют этот
+    город либо другой город-хаб."""
+    mine = foreign = 0
+    places = collections.Counter()
+    for offer in offers:
+        geo_o = offer.get("geo") if isinstance(offer.get("geo"), dict) else {}
+        address = str(geo_o.get("userInput") or geo_o.get("address") or "")
+        if address_names_city(address, city):
+            mine += 1
+        else:
+            hub = geo.hub_named(address)
+            if hub and geo.name_key(hub) != geo.name_key(city):
+                foreign += 1
+            places[hub or geo.locality_of(address) or "<адрес скрыт>"] += 1
+    top = places.most_common(1)[0][0] if places else ""
+    return mine, foreign, top
 
 
 def confirmed(sess, rid, city):
-    """(True/False, почему нет): API называет регион именем этого города
-    («Недвижимость в Химках»). Антибот 403/429/439 не считается ответом
-    «нет»: повторяем с паузой, как их трактует fetch_with_backoff."""
+    """(True/False, почему нет): адреса офферов региона называют этот город.
+    Хлебные крошки не решают — id Асбеста ЦИАН объявляет Екатеринбургом.
+    Антибот 403/429/439 не считается ответом «нет»: повторяем с паузой, как
+    их трактует fetch_with_backoff."""
     resp = None
     for attempt in range(3):
         resp = fetch_with_backoff(sess.post, API_URL,
@@ -130,15 +154,39 @@ def confirmed(sess, rid, city):
     data = resp.json().get("data") or {}
     crumbs = data.get("breadcrumbs") or [{}]
     title = crumbs[0].get("title")
-    if title_matches(title, city):
-        return True, ""
-    return False, "в API это «%s»" % title
+    offers = offers_of({"data": data})
+    mine, foreign, top = offers_in_city(offers, city)
+    if not offers:
+        return False, "в ответе нет объявлений (API: «%s»)" % title
+    if foreign or mine * 2 < len(offers):
+        return False, "объявления лежат в «%s»: свои %d из %d, чужой хаб %d (API: «%s»)" % (
+            top, mine, len(offers), foreign, title)
+    return True, ""
+
+
+def verify(regions):
+    """Каждый регион — одним запросом: адреса офферов должны называть свой
+    город. Код выхода 1 — есть неверный id."""
+    sess = session()
+    sess.headers.update(BASE_HEADERS)
+    sess.headers["Referer"] = "https://www.cian.ru/"
+    bad = 0
+    for city, rid in regions.items():
+        ok, why = confirmed(sess, rid, city)
+        print("%s %s: %d%s" % ("[OK]  " if ok else "[НЕТ] ", city, rid,
+                               "" if ok else " — " + why))
+        bad += not ok
+        pause(4.5)
+    print("итог: адресами подтверждены %d регионов из %d" % (len(regions) - bad, len(regions)))
+    return 1 if bad else 0
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     regions = dict(KNOWN)
     regions.update(load())
+    if "--verify" in argv:
+        return verify(regions)
     missing = [city for city in all_cities() if city not in regions]
     if "--check" in argv:
         print("регионов известно: %d, без региона: %s" %

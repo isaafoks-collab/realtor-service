@@ -12,12 +12,22 @@ cian_regions.json), сортировку по дате публикации и �
 каждый запрос отдаёт страницу «Captcha» вместо JSON. Поэтому клиент
 дозирует запросы (бюджет в час, промежуток между запросами) и при капче или
 403/429/439 перестаёт ходить в API на час.
+
+Чужой каталог (10.12.2026). id региона нельзя доверять по хлебным крошкам:
+для id Асбеста API пишет «Недвижимость в Екатеринбурге», и три мегаполиса
+собирались по id соседних городов. Каждый оффер сверяется с городом по
+адресу (geo.foreign_hub): отдельное чужое объявление пропускается, а
+страница, где чужих больше половины, не записывается целиком — значит,
+id региона неверен. HTML-запасной сбор (fetch_city_html) с поддомена без
+своей страницы получает редирект на Москву — такой ответ тоже не пишется.
 """
 import json, os, random, re, time, sys
 from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
 from httpclient import RETRY_STATUS, fetch_with_backoff, pause, session
 from cities import cities_to_collect
+from contacts import address_of
+from geo import foreign_hub
 import jsonstore
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -25,8 +35,10 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 BASE_HEADERS = {"User-Agent": UA, "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
                 "Content-Type": "application/json", "Referer": "https://www.cian.ru/"}
 API_URL = "https://api.cian.ru/search-offers/v2/search-offers-desktop/"
-API_CITIES = [("Москва", 1), ("Санкт-Петербург", 2), ("Екатеринбург", 4777),
-              ("Казань", 4659), ("Новосибирск", 4821), ("Краснодар", 4820)]
+# id регионов — из гео-словаря ЦИАН, проверены адресами офферов (10.12.2026).
+# Прежние 4777 / 4659 / 4821 были id Казани, Асбеста и Красного Села.
+API_CITIES = [("Москва", 1), ("Санкт-Петербург", 2), ("Екатеринбург", 4743),
+              ("Казань", 4777), ("Новосибирск", 4897), ("Краснодар", 4820)]
 # Дозатор API: запросов в час с одного IP не больше API_BUDGET_PER_HOUR, между
 # запросами не меньше API_MIN_GAP секунд; капча или 403/429/439 — пауза
 # API_BLOCK_MINUTES. Час — это 6 обращений по Одинцову раз в 10 минут и еще
@@ -243,6 +255,13 @@ def fetch_city_html(sess, slug, page, label):
     for attempt in range(2):
         try:
             r = sess.get(url, timeout=25)
+            # у города может не быть своей страницы: ЦИАН молча перенаправляет
+            # на Москву, и её объявления попадали в базу под чужим именем
+            final = str(getattr(r, "url", "") or "")
+            if final.startswith("http") and slug not in final.split("//", 1)[-1]:
+                print("[ПРОПУСК] %s: поддомен отдаёт чужой каталог (%s)" % (
+                    label, final.split("?")[0][:90]))
+                return [], set()
             if r.status_code == 200:
                 offers = offers_from_html(r.text)
                 if offers:
@@ -343,6 +362,38 @@ def merge_offer(city, offer, listings, seen, owners, owner=False):
         owners[lid] = city
     return fresh
 
+def foreign_offer(offer, city):
+    """Чужой город-хаб, если адрес оффера называет его; '' — оффер своего
+    города или адрес населённого пункта не называет."""
+    return foreign_hub(address_of(offer, offer), city)
+
+def own_offers(offers, city, label, log=print):
+    """(офферы города, страница — чужой каталог). Отдельное чужое объявление —
+    продавец разместил не туда: оно не записывается. Чужих больше половины
+    страницы — регион отдаёт чужой каталог (10.12.2026: id «Екатеринбурга»
+    отдавал Казань), тогда не записывается вся страница."""
+    own, foreign = [], {}
+    for offer in offers:
+        if not isinstance(offer, dict):
+            continue
+        hub = foreign_offer(offer, city)
+        if hub:
+            foreign[hub] = foreign.get(hub, 0) + 1
+        else:
+            own.append(offer)
+    if not foreign:
+        return own, False
+    hub, count = max(foreign.items(), key=lambda item: item[1])
+    total = len(own) + sum(foreign.values())
+    if count >= 3 and count * 2 >= total:
+        log("[ОШИБКА] %s: регион отдаёт чужой каталог — %s (%d из %d); "
+            "объявления не записаны, проверьте id региона" % (label, hub, count, total))
+        return [], True
+    log("[ОЧИСТКА] %s: пропущено чужих объявлений — %d (%s)" % (
+        label, sum(foreign.values()),
+        ", ".join("%s: %d" % item for item in sorted(foreign.items()))))
+    return own, False
+
 def collect_city_api(sess, city, rid, listings, owners, seen, log=print, fetch=None,
                      pages=1, with_all=False):
     """Город через API: новейшие по дате публикации собственники (pages
@@ -351,7 +402,8 @@ def collect_city_api(sess, city, rid, listings, owners, seen, log=print, fetch=N
 
     Возвращает (найдено, новых) или None, если API недоступен — капча, лимит
     запросов: город придёт следующим циклом, HTML-запасного сбора нет, он
-    подмешивал Москву под чужим именем."""
+    подмешивал Москву под чужим именем. (0, 0) — регион отдаёт чужой каталог:
+    записывать нечего, журнал показывает причину."""
     fetcher = fetch or fetch_api
     passes = [(True, page) for page in range(1, pages + 1)]
     if with_all:
@@ -362,14 +414,34 @@ def collect_city_api(sess, city, rid, listings, owners, seen, log=print, fetch=N
         offers = fetcher(sess, json_query(rid, page, owners_only), label)
         if offers is None:
             return None
-        for offer in offers:
-            if isinstance(offer, dict) and merge_offer(city, offer, listings, seen,
-                                                       owners, owner=owners_only):
+        kept, foreign_catalog = own_offers(offers, city, label, log)
+        if foreign_catalog:
+            return 0, 0
+        for offer in kept:
+            if merge_offer(city, offer, listings, seen, owners, owner=owners_only):
                 fresh += 1
         found += len(offers)
         pause(2)
     log("[OK] %s (api): найдено=%d, новых=%d" % (city, found, fresh))
     return found, fresh
+
+# городов сбора хватает один разовый прогон: бюджет минус мегаполисы
+# (6 городов × 2 прохода × 2 страницы)
+STANDALONE_BATCH = max(1, API_BUDGET_PER_HOUR - 4 * len(API_CITIES))
+
+def collect_order(cities, hot="Одинцово", now=None, batch=STANDALONE_BATCH):
+    """Города сбора в порядке обхода разового прогона: горячий город первым,
+    затем по кругу порциями, которые прогон успевает; порция сдвигается каждые
+    6 часов (интервал планировщика). Бюджета API хватает на 16 городов за
+    прогон, а городов сбора больше сорока: без круга каждый прогон доставал
+    бы одни и те же первые города, а хвост не собирался никогда."""
+    rest = [city for city in cities if city != hot]
+    if not rest:
+        return list(cities)
+    turns = -(-len(rest) // max(1, batch))
+    stamp = datetime.now(timezone.utc).timestamp() if now is None else now
+    start = int(stamp // 21600) % turns * batch
+    return ([hot] if hot in cities else []) + rest[start:] + rest[:start]
 
 def main():
     print("[INFO] Парсер ЦИАН v15 стартует")
@@ -380,7 +452,20 @@ def main():
     test = len(sys.argv) > 1 and sys.argv[1].startswith("тест")
     per_city = ["Саратов", "Энгельс", "Одинцово"] if test else cities_to_collect()
 
-    # 1) API-мегаполисы: два прохода (все, потом только собственники)
+    # 1) города сбора: API по региону города, горячий первым, затем круг.
+    #    Города без своего региона пропускаем — своего каталога в API у них
+    #    нет, а HTML-поддомен ЦИАН редиректит на Москву.
+    for city in collect_order(per_city):
+        rid = region_id_for(city)
+        if not rid:
+            print("[ПРОПУСК] %s: у города нет своего региона в ЦИАН (cian_regions.json)" % city)
+            continue
+        if collect_city_api(sess, city, rid, listings, owners, seen) is None:
+            print("[ПРОПУСК] %s: лимит запросов API — город придёт следующим прогоном" % city)
+        pause(5)
+
+    # 2) API-мегаполисы: два прохода (все, потом только собственники) —
+    #    остатком бюджета запросов
     for owners_only in (False, True):
         for name, rid in API_CITIES:
             for page in (1, 2):
@@ -388,7 +473,8 @@ def main():
                 offers = fetch_api(sess, json_query(rid, page, owners_only), label)
                 if offers is None:
                     continue
-                for it in offers:
+                kept, foreign_catalog = own_offers(offers, name, label)
+                for it in kept:
                     if not isinstance(it, dict) or not it.get("id"):
                         continue
                     lid = str(it["id"])
@@ -398,18 +484,9 @@ def main():
                     listings[lid]["last_seen"] = datetime.now(timezone.utc).isoformat()
                     if owners_only:
                         owners[lid] = name
-                print("[OK] %s: найдено=%d, накоплено собственников=%d" % (label, len(offers), len(owners)))
+                print("[OK] %s: найдено=%d, накоплено собственников=%d" % (
+                    label, 0 if foreign_catalog else len(offers), len(owners)))
                 pause(14)
-
-    # 2) города сбора: API по региону города. Города без своего региона
-    #    пропускаем — их HTML-поддомен ЦИАН редиректит на Москву.
-    for city in per_city:
-        rid = region_id_for(city)
-        if not rid:
-            print("[ПРОПУСК] %s: у города нет своего региона в ЦИАН (cian_regions.json)" % city)
-            continue
-        collect_city_api(sess, city, rid, listings, owners, seen)
-        pause(5)
 
     print("ИТОГ: объектов=%d, собственников=%d" % (len(listings), len(owners)))
     # слияние с существующим хранилищем: не выбрасывать данные Яндекса и прежние записи

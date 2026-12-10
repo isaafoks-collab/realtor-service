@@ -63,6 +63,22 @@ LISTINGS_MULTISOURCE = (
     "phone_source TEXT",
 )
 
+# Жизненный цикл лота (09.12.2026): activated_at — последнее поднятие или
+# обновление объявления (у ЦИАН addedTimestamp). Для нового объявления
+# совпадает с датой создания, для старого — собственник поднял его снова:
+# так «вторая волна» отличается от свежих лотов.
+LISTINGS_LIFECYCLE = (
+    "activated_at TEXT",
+)
+
+# Та же тройка колонок (LISTINGS_METRICS) в виде объявлений для миграции;
+# тест сверяет её с LISTINGS_METRICS.
+LISTINGS_METRICS_DECL = (
+    "published_at TEXT",
+    "detected_at TEXT",
+    "sent_at TEXT",
+)
+
 RAW_LISTINGS_SQL = (
     "CREATE TABLE IF NOT EXISTS raw_listings ("
     " id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -229,39 +245,37 @@ _TABLE_SQL = (
     ")"
 )
 
+# Тексты миграций собираются один раз при импорте и только из справочников
+# колонок этого модуля (DDL в SQLite не параметризуется): в execute() попадает
+# готовая строка из словаря, а не имя колонки.
+LISTINGS_MIGRATIONS = {
+    decl.split()[0]: "ALTER TABLE listings ADD COLUMN %s" % decl
+    for decl in (LISTINGS_METRICS_DECL + LISTINGS_CONTACTS + LISTINGS_SEARCH
+                 + LISTINGS_VERDICT + LISTINGS_MULTISOURCE + LISTINGS_LIFECYCLE)}
+RAW_LISTINGS_MIGRATIONS = {
+    decl.split()[0]: "ALTER TABLE raw_listings ADD COLUMN %s" % decl
+    for decl in RAW_LISTINGS_EXTRA}
+SOURCE_HEALTH_MIGRATIONS = {
+    decl.split()[0]: "ALTER TABLE source_health ADD COLUMN %s" % decl
+    for decl in SOURCE_HEALTH_EXTRA}
+
 
 def ensure(conn):
     cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
     if not cols:
         conn.execute(_TABLE_SQL)
         cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
-    for name in LISTINGS_METRICS:
+    for name, statement in LISTINGS_MIGRATIONS.items():
         if name not in cols:
-            conn.execute("ALTER TABLE listings ADD COLUMN %s TEXT" % name)
-    cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
-    for decl in LISTINGS_CONTACTS:
-        if decl.split()[0] not in cols:
-            conn.execute("ALTER TABLE listings ADD COLUMN %s" % decl)
-    cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
-    for decl in LISTINGS_SEARCH:
-        if decl.split()[0] not in cols:
-            conn.execute("ALTER TABLE listings ADD COLUMN %s" % decl)
-    cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
-    for decl in LISTINGS_VERDICT:
-        if decl.split()[0] not in cols:
-            conn.execute("ALTER TABLE listings ADD COLUMN %s" % decl)
+            conn.execute(statement)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_listings_verdict "
         "ON listings(verdict)")
-    cols = [r[1] for r in conn.execute("PRAGMA table_info(listings)")]
-    for decl in LISTINGS_MULTISOURCE:
-        if decl.split()[0] not in cols:
-            conn.execute("ALTER TABLE listings ADD COLUMN %s" % decl)
     conn.execute(RAW_LISTINGS_SQL)
     raw_cols = [r[1] for r in conn.execute("PRAGMA table_info(raw_listings)")]
-    for decl in RAW_LISTINGS_EXTRA:
-        if decl.split()[0] not in raw_cols:
-            conn.execute("ALTER TABLE raw_listings ADD COLUMN %s" % decl)
+    for name, statement in RAW_LISTINGS_MIGRATIONS.items():
+        if name not in raw_cols:
+            conn.execute(statement)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_raw_listings_source "
         "ON raw_listings(source)")
@@ -284,9 +298,9 @@ def ensure(conn):
     conn.execute(SOURCE_HEALTH_SQL)
     health_cols = [r[1] for r in conn.execute(
         "PRAGMA table_info(source_health)")]
-    for decl in SOURCE_HEALTH_EXTRA:
-        if decl.split()[0] not in health_cols:
-            conn.execute("ALTER TABLE source_health ADD COLUMN %s" % decl)
+    for name, statement in SOURCE_HEALTH_MIGRATIONS.items():
+        if name not in health_cols:
+            conn.execute(statement)
     conn.execute(PRICE_HISTORY_SQL)
     conn.execute(PRICE_HISTORY_INDEX_SQL)
     conn.execute(CALL_LOG_SQL)

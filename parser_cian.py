@@ -1,19 +1,79 @@
 ﻿# -*- coding: utf-8 -*-
-"""Парсер ЦИАН v14: API-мегаполисы + HTML-сбор по каждому городу отдельно."""
+"""Парсер ЦИАН v15: API поиска по региону города + HTML-запасной сбор.
+
+Почему API (09.12.2026): HTML-страница поддомена — это одна страница по 28
+объявлений в сортировке «по умолчанию», всегда одни и те же; по Одинцово от
+ЦИАН не приходило ничего нового неделями, а города без поддомена ЦИАН молча
+редиректит на Москву — московские объявления попадали в базу под чужим именем.
+API search-offers-desktop принимает регион числом (deploy-независимый
+cian_regions.json), сортировку по дате публикации и фильтр собственника.
+
+Лимит (щуп 09.12.2026 с VPS): около 110 запросов за 25 минут — и ЦИАН на
+каждый запрос отдаёт страницу «Captcha» вместо JSON. Поэтому клиент
+дозирует запросы (бюджет в час, промежуток между запросами) и при капче или
+403/429/439 перестаёт ходить в API на час.
+"""
 import json, os, random, re, time, sys
-from collections import OrderedDict
-from datetime import datetime, timezone
-from httpclient import fetch_with_backoff, pause, session
+from collections import OrderedDict, deque
+from datetime import datetime, timedelta, timezone
+from httpclient import RETRY_STATUS, fetch_with_backoff, pause, session
 from cities import cities_to_collect
 import jsonstore
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 BASE_HEADERS = {"User-Agent": UA, "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
-                "Content-Type": "application/json"}
+                "Content-Type": "application/json", "Referer": "https://www.cian.ru/"}
 API_URL = "https://api.cian.ru/search-offers/v2/search-offers-desktop/"
 API_CITIES = [("Москва", 1), ("Санкт-Петербург", 2), ("Екатеринбург", 4777),
               ("Казань", 4659), ("Новосибирск", 4821), ("Краснодар", 4820)]
+# Дозатор API: запросов в час с одного IP не больше API_BUDGET_PER_HOUR, между
+# запросами не меньше API_MIN_GAP секунд; капча или 403/429/439 — пауза
+# API_BLOCK_MINUTES. Час — это 6 обращений по Одинцову раз в 10 минут и еще
+# примерно 30 по остальным городам; порог капчи выше в восемь раз.
+API_BUDGET_PER_HOUR = 40
+API_MIN_GAP = 4.0
+API_BLOCK_MINUTES = 60
+_api = {"stamps": deque(), "until": 0.0, "reason": ""}
+
+def api_blocked(now=None):
+    """Сколько секунд осталось паузы API (0 — можно ходить)."""
+    return max(0.0, _api["until"] - (time.time() if now is None else now))
+
+def api_block(minutes, reason, now=None):
+    _api["until"] = (time.time() if now is None else now) + minutes * 60
+    _api["reason"] = reason
+
+def api_wait(now=None, budget=API_BUDGET_PER_HOUR, gap=API_MIN_GAP):
+    """Сколько секунд ждать до следующего запроса, чтобы остаться в бюджете
+    и промежутке. Вызовивший решает: подождать или уступить место городу
+    поточнее (Одинцову) и прийти следующим циклом."""
+    now = time.time() if now is None else now
+    stamps = _api["stamps"]
+    while stamps and now - stamps[0] >= 3600:
+        stamps.popleft()
+    wait = 0.0
+    if stamps and (delta := gap - (now - stamps[-1])) > 0:
+        wait = delta
+    if len(stamps) >= budget:
+        wait = max(wait, 3600 - (now - stamps[0]))
+    return wait
+
+def api_note(now=None):
+    """Запрос отправлен — записать момент."""
+    _api["stamps"].append(time.time() if now is None else now)
+
+def captcha_response(resp):
+    """ЦИАН отдаёт страницу капчи с HTTP 200 — это не JSON, а блокировка."""
+    head = resp.text[:4000] if resp.text else ""
+    return "text/html" in (resp.headers.get("Content-Type") or "").lower() \
+        or "Captcha - база объявлений" in head
+
+def api_status():
+    """Кортеж для /status: (пауза_сек, причина, запросов_за_час)."""
+    now = time.time()
+    stamps = [s for s in _api["stamps"] if now - s < 3600]
+    return api_blocked(now), _api["reason"], len(stamps)
 TRANSLIT = {
     "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
     "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
@@ -36,28 +96,86 @@ def cian_slug_for(city):
             out += TRANSLIT.get(ch, "")
     return out
 
-def json_query(rid, page, owners_only=False):
+def json_query(rid, page, owners_only=False, sort="creation_date_desc"):
     q = {"_type": "flatsale",
          "engine_version": {"type": "term", "value": 2},
          "region": {"type": "terms", "value": [rid]},
+         # новые сверху: иначе выдача «по умолчанию» — всё время одна и та же
+         "sort": {"type": "term", "value": sort},
          "page": {"type": "term", "value": page}}
     if owners_only:
         q["is_by_homeowner"] = {"type": "term", "value": True}
     return {"jsonQuery": q}
 
-def fetch_api(sess, body, label):
-    for attempt in range(3):
-        try:
-            r = sess.post(API_URL, json=body, timeout=25)
-            if r.status_code == 200:
-                data = r.json()
-                offers = (data.get("data") or {}).get("offersSerialized") or []
-                return offers if isinstance(offers, list) else []
-            print("[WARN] %s: HTTP %d; попытка %d/3" % (label, r.status_code, attempt + 1))
-        except Exception as e:
-            print("[WARN] %s: %s; попытка %d/3" % (label, type(e).__name__, attempt + 1))
-        time.sleep(10 + attempt * 8 + random.uniform(0, 5))
-    return None
+def region_id_for(city, regions=None):
+    """id региона города в ЦИАН или None (город не собирается: у него нет
+    своего региона, а HTML-поддомен ЦИАН молча редиректит на Москву)."""
+    if regions is None:
+        # импорт здесь: cian_regions сам берёт у этого модуля URL и запрос API
+        import cian_regions
+        regions = cian_regions.load()
+    return regions.get(city)
+
+def published_of(offer):
+    """Момент появления объявления в UTC (ISO) или None: creationDate —
+    московское время без зоны, запас — addedTimestamp (unix-секунды).
+    Порядок важен: addedTimestamp у ЦИАН — последнее поднятие, и у 19 из 28
+    собственников Одинцово он позже создания на дни и недели. Без этой
+    записи у лотов ЦИАН published пуст, и лот не попадает в «опубликовано
+    сегодня». Момент поднятия лежит отдельно — enrich.activated_at_of."""
+    try:
+        created = datetime.fromisoformat(str(offer.get("creationDate"))[:19])
+    except (TypeError, ValueError):
+        created = None
+    if created is not None:
+        # ЦИАН показывает московское время
+        return (created - timedelta(hours=3)).replace(tzinfo=timezone.utc).isoformat()
+    try:
+        return datetime.fromtimestamp(int(offer.get("addedTimestamp")),
+                                      timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+def offers_of(payload):
+    """Список офферов из ответа API (пустой, если структура не знакома)."""
+    data = (payload or {}).get("data") or {}
+    offers = data.get("offersSerialized") or []
+    return offers if isinstance(offers, list) else []
+
+def fetch_api(sess, body, label, now=time.time, sleep=time.sleep, max_wait=30.0):
+    """Офферы (список, может быть пустым) или None, если ЦИАН не ответил.
+
+    Ходит в API в рамках дозатора (api_wait): пауза после капчи или 403/429/
+    439, бюджет запросов в час. Ждать дольше max_wait секунд не станем —
+    вызовивший придёт следующим циклом."""
+    if api_blocked(now()):
+        return None
+    wait = api_wait(now())
+    if wait > max_wait:
+        return None
+    if wait > 0:
+        sleep(wait)
+    try:
+        r = sess.post(API_URL, json=body, timeout=25)
+    except Exception as e:
+        print("[WARN] %s: %s" % (label, type(e).__name__))
+        return None
+    api_note(now())
+    if captcha_response(r):
+        api_block(API_BLOCK_MINUTES, "капча", now())
+        print("[БЛОК] %s: ЦИАН отдал страницу капчи — пауза API на %d минут" % (
+            label, API_BLOCK_MINUTES))
+        return None
+    if r.status_code != 200:
+        if r.status_code in RETRY_STATUS:
+            api_block(API_BLOCK_MINUTES, "HTTP %d" % r.status_code, now())
+        print("[WARN] %s: HTTP %d" % (label, r.status_code))
+        return None
+    try:
+        return offers_of(r.json())
+    except ValueError:
+        print("[WARN] %s: ответ не JSON" % label)
+        return None
 
 def owner_ids_from_html(text):
     matches = list(re.finditer(r"/sale/flat/(\d+)/", text))
@@ -192,8 +310,69 @@ def collect_city_html(sess, city, listings, owners, seen, log=print, fetch=None)
             owners[lid] = city
     log("[OK] %s: найдено=%d, новых=%d, собственников=%d" % (city, len(items), new, len(owner_ids)))
 
+def merge_offer(city, offer, listings, seen, owners, owner=False):
+    """Один оффер API в общее хранилище (listings/owners/seen). True — лот
+    новый. Момент публикации дописывается один раз и не меняется дальше."""
+    lid = str(offer.get("id") or "")
+    if not lid:
+        return False
+    fresh = lid not in seen
+    if fresh:
+        seen.add(lid)
+        prev = {}
+    else:
+        prev = listings.get(lid)
+        if not isinstance(prev, dict):
+            prev = {}
+    old_raw = prev.get("raw")
+    if isinstance(old_raw, dict) and old_raw:
+        merged = dict(old_raw)
+        merged.update(offer)
+        payload = merged
+    else:
+        payload = offer
+    prev["city"] = city
+    prev["raw"] = payload
+    if not prev.get("published"):
+        moment = published_of(offer)
+        if moment:
+            prev["published"] = moment
+    prev["last_seen"] = datetime.now(timezone.utc).isoformat()
+    listings[lid] = prev
+    if owner:
+        owners[lid] = city
+    return fresh
+
+def collect_city_api(sess, city, rid, listings, owners, seen, log=print, fetch=None,
+                     pages=1, with_all=False):
+    """Город через API: новейшие по дате публикации собственники (pages
+    страниц), затем по желанию одна страница всех объявлений (нужна детектору
+    агентов и отметке «снято»).
+
+    Возвращает (найдено, новых) или None, если API недоступен — капча, лимит
+    запросов: город придёт следующим циклом, HTML-запасного сбора нет, он
+    подмешивал Москву под чужим именем."""
+    fetcher = fetch or fetch_api
+    passes = [(True, page) for page in range(1, pages + 1)]
+    if with_all:
+        passes.append((False, 1))
+    found = fresh = 0
+    for owners_only, page in passes:
+        label = "%s (api%s, стр.%d)" % (city, ", собственники" if owners_only else "", page)
+        offers = fetcher(sess, json_query(rid, page, owners_only), label)
+        if offers is None:
+            return None
+        for offer in offers:
+            if isinstance(offer, dict) and merge_offer(city, offer, listings, seen,
+                                                       owners, owner=owners_only):
+                fresh += 1
+        found += len(offers)
+        pause(2)
+    log("[OK] %s (api): найдено=%d, новых=%d" % (city, found, fresh))
+    return found, fresh
+
 def main():
-    print("[INFO] Парсер ЦИАН v14 стартует")
+    print("[INFO] Парсер ЦИАН v15 стартует")
     sess = session()
     sess.headers.update(BASE_HEADERS)
     listings, owners, seen = OrderedDict(), OrderedDict(), set()
@@ -222,10 +401,15 @@ def main():
                 print("[OK] %s: найдено=%d, накоплено собственников=%d" % (label, len(offers), len(owners)))
                 pause(14)
 
-    # 2) HTML-сбор по каждому городу отдельно (1 страница на город)
+    # 2) города сбора: API по региону города. Города без своего региона
+    #    пропускаем — их HTML-поддомен ЦИАН редиректит на Москву.
     for city in per_city:
-        collect_city_html(sess, city, listings, owners, seen)
-        pause(21)
+        rid = region_id_for(city)
+        if not rid:
+            print("[ПРОПУСК] %s: у города нет своего региона в ЦИАН (cian_regions.json)" % city)
+            continue
+        collect_city_api(sess, city, rid, listings, owners, seen)
+        pause(5)
 
     print("ИТОГ: объектов=%d, собственников=%d" % (len(listings), len(owners)))
     # слияние с существующим хранилищем: не выбрасывать данные Яндекса и прежние записи

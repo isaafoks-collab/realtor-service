@@ -8,6 +8,7 @@ import io
 import json
 import os
 import contextlib
+import pathlib
 import shutil
 import tempfile
 import unittest
@@ -37,14 +38,11 @@ class JsonStoreCase(unittest.TestCase):
         как после kill во время json.dump."""
         text = json.dumps(STORE, ensure_ascii=False)
         cut = text.index('"%s"' % key) + at
-        with open(self.path, "w", encoding="utf-8") as handle:
-            handle.write(text[:cut])
+        pathlib.Path(self.path).write_text(text[:cut], encoding="utf-8")
 
     def test_dump_atomic_replaces_whole_file_and_leaves_no_tmp(self):
-        with open(self.path + ".tmp", "w") as handle:
-            handle.write("мусор от прерванной записи")
-        with open(self.path, "w", encoding="utf-8") as handle:
-            handle.write("старое")
+        pathlib.Path(self.path + ".tmp").write_text("мусор от прерванной записи")
+        pathlib.Path(self.path).write_text("старое", encoding="utf-8")
         jsonstore.dump_atomic(self.path, STORE, indent=1)
         self.assertEqual(jsonstore.load_store(self.path), STORE)
         self.assertEqual(glob.glob(self.path + "*"), [self.path])
@@ -77,8 +75,7 @@ class JsonStoreCase(unittest.TestCase):
         self.assertEqual(jsonstore.load_store(self.path), store)
 
     def test_garbage_file_is_kept_aside(self):
-        with open(self.path, "w", encoding="utf-8") as handle:
-            handle.write("не json вовсе")
+        pathlib.Path(self.path).write_text("не json вовсе", encoding="utf-8")
         store = jsonstore.load_store(self.path)
         self.assertEqual(store, {"listings": {}, "owners": []})
         self.assertEqual(len(glob.glob(self.path + ".corrupt-*")), 1)
@@ -103,13 +100,14 @@ class RunnerCycleCase(unittest.TestCase):
             os.makedirs(os.path.join(tmp, "data"))
             path = os.path.join(tmp, "data", "listings.json")
             text = json.dumps(STORE, ensure_ascii=False)
-            with open(path, "w", encoding="utf-8") as handle:
-                handle.write(text[:text.index('"y_3"') + 12])
+            pathlib.Path(path).write_text(
+                text[:text.index('"y_3"') + 12], encoding="utf-8")
             calls = []
 
-            def fake_collect(cities, data, root, seen):
+            def fake_collect(cities, data, root, seen, cfg=None, plan=None, now=None):
                 calls.append(sorted(data["listings"]))
                 data["listings"]["y_9"] = {"url": "https://realty.yandex.ru/offer/9/"}
+                return cities, {}, True
             runner.collect = fake_collect
             runner.run_convert = lambda root: True
             runner.queue_new_owners = lambda *args, **kwargs: None

@@ -2,22 +2,23 @@
 """Runner скоростного контура (A1/A2/A4/A5) — бесконечный цикл для VPS.
 
 Расписание (deploy/config.yaml, МСК):
-- Одинцово: база 3 мин (диапазон 2–5), 07:00–23:00;
-- Москва: 15 мин; прочие города МО: 17 мин;
-- ночью (23:00–07:00): полный прогон всех городов раз в час;
-- джиттер ±30 с на каждом интервале (город выходит на ход не ровно по часам).
+- Одинцово: каждые 10 минут днём, 07:00–23:00 (с запасом на джиттер —
+  фактические 7–13 минут: свежий собственник виден не позже четверти часа);
+- Москва и прочие города МО: раз в час, по одному городу за цикл;
+- ночью (23:00–07:00): полный прогон всех городов раз в час.
 
-Сбор: Яндекс (collect_cities) + ЦИАН (collect_city_html) → data/listings.json
-→ json_to_db.py → конвертер заполняет detected_at/published_at (A4).
-Новые собственники (verdict=1) попадают в notify_queue (db_schema): ночью
-копятся до утра (A5), днём немедленную отправку включим в Части D.
+Сбор: ЦИАН через API поиска (parser_cian.collect_city_api: новейшие по дате
+публикации собственники, дозатор запросов — у API есть лимит с одного IP) +
+Яндекс (collect_cities; капча на IP дата-центра — после сплошной капчи пауза)
+→ data/listings.json → json_to_db.py (заполняет detected_at/published_at).
+Новые собственники (verdict=1) попадают в notify_queue (db_schema).
 
 Надёжность (H1-H3): ошибка одного города не роняет цикл, каждый выход
-в сеть под таймаутами и повторами (сам parser_*), зависший запрос не
-подвешивает цикл; БД пушится в git с pull --rebase перед push.
+в сеть под таймаутами и повторами, зависший запрос не подвешивает цикл.
 """
 import json
 import os
+import pathlib
 import random
 import sqlite3
 import subprocess
@@ -38,6 +39,12 @@ MSK = timezone(timedelta(hours=3))
 CONFIG_PATH = os.environ.get("REALTOR_CONFIG",
                              os.path.join(ROOT, "deploy", "config.yaml"))
 DB_PATH = "listings.db"
+# Обычные города ходят в ЦИАН не чаще одного запроса в REGULAR_GAP секунд
+# (24 в час): вместе с горячим городом (6 в час) это укладывается в бюджет
+# API parser_cian.API_BUDGET_PER_HOUR. Яндекс после сплошной капчи отдыхает
+# YANDEX_BLOCK_MINUTES: с IP дата-центра проходит лишь запрос из десяти.
+REGULAR_GAP = 150.0
+YANDEX_BLOCK_MINUTES = 15
 
 
 def log(msg):
@@ -48,8 +55,7 @@ def log(msg):
 
 
 def load_config(path=CONFIG_PATH):
-    with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    return yaml.safe_load(pathlib.Path(path).read_text(encoding="utf-8"))
 
 
 def msk_now():
@@ -195,29 +201,122 @@ def git_push_db(root, interval_minutes=15, last_push=None):
     return now_ts
 
 
-def collect(cities, data, root, seen):
-    """Сбор по городам: Яндекс + ЦИАН-HTML. Ошибка города не роняет цикл."""
+def cian_order(cities, state, hot):
+    """Города в порядке обхода ЦИАН: горячий первым, остальные — от самого
+    давно не собиравшегося к свежему (кто не влез в бюджет API, тот и
+    окажется первым в следующем цикле)."""
+    stamps = {key: value for key, value in state.items()
+              if isinstance(value, (int, float))}
+    return sorted(cities, key=lambda city: (city not in hot, stamps.get(city, 0)))
+
+
+def city_interval(city, plan):
+    """Интервал обращения к ЦИАН по городу, секунды. Ночью все города — как
+    полный ночной прогон, иначе горячий город ходил бы в API каждый тик."""
+    if plan["kind"] == "night":
+        return plan["interval"]
+    for group in ("hot", "moscow", "regular"):
+        if city in plan[group]:
+            return plan["intervals"][group]
+    return plan["intervals"]["regular"]
+
+
+def yandex_targets(cities, stamps, now_ts, interval, limits=None, block_until=0.0):
+    """Города, которым пора в Яндекс: общая пауза после сплошной капчи не
+    кончилась — никого; иначе город ждёт свой интервал (у горячего города
+    он короче — limits[город])."""
+    if now_ts < block_until:
+        return []
+    limits = limits or {}
+    return [city for city in cities
+            if now_ts - float(stamps.get(city) or 0) >= limits.get(city, interval)]
+
+
+def collect(cities, data, root, seen, cfg=None, plan=None, now=None):
+    """Сбор по городам: ЦИАН через API, затем Яндекс. Ошибка города не роняет
+    цикл.
+
+    ЦИАН: один запрос на город за цикл, в порядке cian_order; обычные города
+    — не чаще одного запроса в REGULAR_GAP секунд, чтобы горячий город всегда
+    укладывался в бюджет API (parser_cian.API_BUDGET_PER_HOUR). API на паусе
+    (капча, лимит) — остальные города не штурмуем, придём следующим циклом.
+    Возвращает (собранные ЦИАНом города, состояние для runner_state):
+    только собранные считаются «на ход» отработавшими."""
     import parser_cian
     import parser_yandex
     from httpclient import session as make_session
 
-    # Яндекс: уже сам проходит города с ретраями и паузами
-    parser_yandex.collect_cities(cities, data)
-
+    cfg = cfg or {}
+    plan = plan or {"kind": "day", "hot": [], "moscow": [], "regular": cities,
+                    "intervals": {"hot": 600.0, "moscow": 3600.0, "regular": 3600.0}}
+    clock = time_mod.time if now is None else now
+    hot = set((cfg.get("hot") or {}).get("cities") or [])
+    state = runner_get_last(root)
     sess = make_session()
     sess.headers.update({"User-Agent": parser_cian.UA,
-                         "Accept-Language": "ru-RU,ru;q=0.9"})
-    owner_map = {str(lid): "" for lid in data["owners"]}
+                         "Accept-Language": "ru-RU,ru;q=0.9",
+                         "Referer": "https://www.cian.ru/"})
     listings = data["listings"]
-    owners_dict = data.setdefault("_owners_io", owner_map)
-    for city in cities:
+    owners = {str(lid): "" for lid in data["owners"]}
+    done, waiting = [], 0
+    last_regular = float(state.get("cian_regular_last") or 0)
+    for city in cian_order(cities, state, hot):
+        rid = parser_cian.region_id_for(city)
+        if rid is None:
+            # своего региона в ЦИАН нет: город собирает только Яндекс
+            done.append(city)
+            continue
+        interval = city_interval(city, plan)
+        if clock() - float(state.get(city) or 0) < interval * 0.7:
+            continue
+        if city not in hot and clock() - last_regular < REGULAR_GAP:
+            continue
         try:
-            parser_cian.collect_city_html(sess, city, listings, owners_dict, seen)
-            parser_yandex.pause(6)
+            result = parser_cian.collect_city_api(sess, city, rid, listings, owners,
+                                                  seen, log=log)
         except Exception as e:
             log("[ОШИБКА] ЦИАН %s: %s: %s" % (city, type(e).__name__, e))
-    data.pop("_owners_io", None)
-    data["owners"] = list(owners_dict)
+            result = None
+        if result is None:
+            waiting += 1
+            if parser_cian.api_blocked():
+                break
+            continue
+        done.append(city)
+        if city not in hot:
+            last_regular = clock()
+        parser_yandex.pause(2)
+    data["owners"] = list(owners)
+    if waiting and parser_cian.api_blocked():
+        pause_left, reason, _ = parser_cian.api_status()
+        until = (msk_now() + timedelta(seconds=pause_left)).strftime("%d.%m %H:%M")
+        log("[ЦИАН] API на паузе (%s): %d городов ждут до %s" % (
+            reason or "лимит", waiting, until))
+
+    yandex_cfg = cfg.get("yandex") or {}
+    yandex_interval = float(yandex_cfg.get("interval_minutes", 60)) * 60.0
+    limits = {city: min(city_interval(city, plan), yandex_interval) for city in hot}
+    stamps = dict(state.get("yandex") or {})
+    block_until = float(state.get("yandex_block_until") or 0)
+    stats_total = dict(state.get("yandex_stats") or {})
+    targets = yandex_targets(cities, stamps, clock(), yandex_interval, limits, block_until)
+    ran = bool(targets)
+    if targets:
+        stats = {}
+        parser_yandex.collect_cities(targets, data, log=log, stats=stats)
+        for city in targets:
+            stamps[city] = clock()
+        for key, value in stats.items():
+            stats_total[key] = stats_total.get(key, 0) + value
+        if stats.get("pages"):
+            stats_total["last_ok"] = clock()
+        if not stats.get("pages") and stats.get("blocked"):
+            minutes = float(yandex_cfg.get("block_minutes", YANDEX_BLOCK_MINUTES))
+            block_until = clock() + minutes * 60
+            log("[ЯНДЕКС] капча на всех запросах (%d) — пауза %d минут" % (
+                stats["blocked"], int(minutes)))
+    return done, {"cian_regular_last": last_regular, "yandex": stamps,
+                  "yandex_block_until": block_until, "yandex_stats": stats_total}, ran
 
 
 def run_cycle(cfg, root):
@@ -243,10 +342,10 @@ def run_cycle(cfg, root):
         if not cities:
             return False
         log("[ДЕНЬ] на ход: %s" % ", ".join(cities))
-        if "{hot}" in plan.get("intervals") or False:
-            pass  # страховка от забытых хвостов — не должна появляться
 
-    collect(cities, data, root, seen)
+    collected, extra, yandex_ran = collect(cities, data, root, seen, cfg, plan)
+    if not collected and not yandex_ran:
+        return False
     os.makedirs(os.path.dirname(data_path), exist_ok=True)
     jsonstore.dump_atomic(data_path, {"listings": data["listings"],
                                       "owners": data["owners"]})
@@ -255,8 +354,9 @@ def run_cycle(cfg, root):
 
     now_ts = datetime.now(timezone.utc).timestamp()
     new_last = dict(runner_get_last(root))
-    for c in cities:
+    for c in collected:
         new_last[c] = now_ts
+    new_last.update(extra)
     runner_set_last(root, new_last)
     return True
 
@@ -304,14 +404,12 @@ def main():
     cfg = load_config()
     log("Runner стартует; конфиг: %s" % CONFIG_PATH)
     tick = int(cfg.get("tick_seconds", 30))
-    push_every = int((cfg.get("push") or {}).get("every_minutes", 15))
-    last_push = None
     while True:
         try:
             run_cycle(cfg, ROOT)
         except Exception as e:  # H2: любое падение — с контекстом в лог
             log("[ОШИБКА] цикл: %s: %s" % (type(e).__name__, e))
-        last_push = git_push_db(ROOT, push_every, last_push)
+        # база в git больше не пушится (Фаза 7): listings.db в .gitignore
         time_mod.sleep(tick)
 
 

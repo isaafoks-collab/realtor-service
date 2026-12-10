@@ -1,0 +1,422 @@
+# -*- coding: utf-8 -*-
+"""ЦИАН через API поиска (пожар 09.12.2026): новейшие собственники по дате
+публикации, момент публикации лота, дозатор запросов и детектор капчи,
+порядок обхода городов в runner. Всё офлайн.
+
+Запуск: python -m unittest test_cian_api"""
+import contextlib
+import copy
+import io
+import os
+import sqlite3
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+import cian_regions
+import db_schema
+import enrich
+import json_to_db
+import parser_cian
+import runner
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REGIONS = {"Одинцово": 175578, "Химки": 5044, "Москва": 1, "Подольск": 4935,
+           "Мытищи": 175378}
+
+
+def offer(oid, **extra):
+    item = {"id": oid, "bargainTerms": {"price": 5_000_000}, "isByHomeowner": True}
+    item.update(extra)
+    return item
+
+
+def response(status=200, payload=None, text="", kind="application/json"):
+    def json_out():
+        if payload is None:
+            raise ValueError("not json")
+        return payload
+    return type("Response", (), {
+        "status_code": status, "text": text, "json": staticmethod(json_out),
+        "headers": {"Content-Type": kind}, "content": text.encode("utf-8")})()
+
+
+def fake_session():
+    return type("Session", (), {"headers": {}})()
+
+
+def reset_api():
+    parser_cian._api["stamps"].clear()
+    parser_cian._api["until"] = 0.0
+    parser_cian._api["reason"] = ""
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.bodies = []
+
+    def post(self, url, json=None, timeout=None):
+        self.bodies.append(json)
+        return self.responses.pop(0)
+
+
+class NoPause(unittest.TestCase):
+    """Пауза между запросами в тестах не нужна."""
+
+    def setUp(self):
+        self.enterContext(mock.patch.object(parser_cian, "pause", lambda *a, **k: None))
+        reset_api()
+
+    def tearDown(self):
+        reset_api()
+
+
+class TestQueryAndRegion(unittest.TestCase):
+    def test_query_sorts_by_creation_date_and_filters_owners(self):
+        query = parser_cian.json_query(175578, 2)["jsonQuery"]
+        self.assertEqual(query["region"], {"type": "terms", "value": [175578]})
+        self.assertEqual(query["page"], {"type": "term", "value": 2})
+        # без сортировки выдача «по умолчанию» — всегда одна и та же страница
+        self.assertEqual(query["sort"], {"type": "term", "value": "creation_date_desc"})
+        self.assertNotIn("is_by_homeowner", query)
+        owners = parser_cian.json_query(175578, 1, owners_only=True)["jsonQuery"]
+        self.assertEqual(owners["is_by_homeowner"], {"type": "term", "value": True})
+
+    def test_region_of_city(self):
+        self.assertEqual(parser_cian.region_id_for("Одинцово", REGIONS), 175578)
+        # у города нет своего региона — ЦИАНом он не собирается
+        self.assertIsNone(parser_cian.region_id_for("Немчиновка", REGIONS))
+
+    def test_regions_file_covers_target_cities(self):
+        regions = cian_regions.load()
+        self.assertEqual(regions["Одинцово"], 175578)
+        for city in ("Химки", "Красногорск", "Мытищи", "Балашиха", "Подольск",
+                     "Голицыно", "Кубинка"):
+            self.assertIn(city, regions, city)
+        self.assertTrue(all(isinstance(value, int) for value in regions.values()))
+
+
+class TestPublished(unittest.TestCase):
+    def test_creation_date_wins(self):
+        # 23:14:31 по Москве = 20:14:31 UTC; addedTimestamp на 12 секунд позже
+        self.assertEqual(parser_cian.published_of({
+            "creationDate": "2026-12-08T23:14:31.783", "addedTimestamp": 1796760883}),
+            "2026-12-08T20:14:31+00:00")
+
+    def test_unix_stamp_when_no_creation_date(self):
+        self.assertEqual(parser_cian.published_of({"addedTimestamp": 1796760883}),
+                         "2026-12-08T20:14:43+00:00")
+
+    def test_no_dates(self):
+        self.assertIsNone(parser_cian.published_of({}))
+        self.assertIsNone(parser_cian.published_of({"addedTimestamp": "x",
+                                                    "creationDate": None}))
+
+
+class TestActivatedAt(unittest.TestCase):
+    """Момент поднятия лежит отдельно от даты появления: у 19 из 28
+    собственников Одинцово addedTimestamp позже создания на дни и недели."""
+
+    def test_enrich_reads_last_activation(self):
+        rich = enrich.enrich("111", {"raw": {"addedTimestamp": 1796760883}})
+        self.assertEqual(rich["activated_at"], "2026-12-08T20:14:43+00:00")
+        self.assertIn("activated_at", enrich.ENRICH_COLUMNS)
+        self.assertIsNone(enrich.enrich("y_1", {"price": 1})["activated_at"])
+
+    def _db(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        conn = sqlite3.connect(path)
+        self.addCleanup(os.remove, path)
+        self.addCleanup(conn.close)
+        return conn
+
+    def test_schema_adds_column_to_old_base(self):
+        conn = self._db()
+        conn.execute("CREATE TABLE listings (url TEXT PRIMARY KEY, city TEXT)")
+        db_schema.ensure(conn)
+        db_schema.ensure(conn)
+        cols = [row[1] for row in conn.execute("PRAGMA table_info(listings)")]
+        self.assertIn("activated_at", cols)
+
+    def test_convert_stores_both_moments_and_keeps_them(self):
+        conn = self._db()
+        db_schema.ensure(conn)
+        rec = {"city": "Одинцово", "url": "https://www.cian.ru/sale/flat/111/",
+               "published": "2026-12-01T10:00:00+00:00",
+               "raw": {"addedTimestamp": 1796760883, "bargainTerms": {"price": 5_000_000},
+                       "creationDate": "2026-12-01T13:00:00.000"}}
+        with redirect_stdout(io.StringIO()):
+            json_to_db.convert(conn, {"111": rec}, set())
+        row = conn.execute("SELECT published_at, activated_at FROM listings WHERE url=?",
+                           (rec["url"],)).fetchone()
+        self.assertEqual(tuple(row), ("2026-12-01T10:00:00+00:00", "2026-12-08T20:14:43+00:00"))
+        # повторная запись без дат не затирает известные моменты
+        with redirect_stdout(io.StringIO()):
+            json_to_db.convert(conn, {"111": {"city": "Одинцово", "url": rec["url"],
+                                              "raw": {}}}, set())
+        row = conn.execute("SELECT published_at, activated_at FROM listings WHERE url=?",
+                           (rec["url"],)).fetchone()
+        self.assertEqual(tuple(row), ("2026-12-01T10:00:00+00:00", "2026-12-08T20:14:43+00:00"))
+
+
+class TestCollectCityApi(NoPause):
+    def setUp(self):
+        super().setUp()
+        self.listings, self.owners, self.seen, self.labels, self.calls = {}, {}, set(), [], []
+
+    def run_collect(self, results, pages=1, with_all=False):
+        def fake_fetch(sess, body, label):
+            self.calls.append((body["jsonQuery"], label))
+            return results.pop(0)
+        return parser_cian.collect_city_api(
+            None, "Одинцово", 175578, self.listings, self.owners, self.seen,
+            log=self.labels.append, fetch=fake_fetch, pages=pages, with_all=with_all)
+
+    def test_new_owner_is_stored_with_publish_moment(self):
+        result = self.run_collect([[
+            offer("111", addedTimestamp=1796760883, bargainTerms={"price": 9_000_000}),
+            {"id": ""}]])
+        self.assertEqual(result, (2, 1))   # найдено 2 (пустой id не в счёт новых)
+        self.assertEqual(list(self.owners), ["111"])
+        lot = self.listings["111"]
+        self.assertEqual((lot["city"], lot["published"]),
+                         ("Одинцово", "2026-12-08T20:14:43+00:00"))
+        self.assertTrue(lot["last_seen"])
+        self.assertIn("[OK] Одинцово (api): найдено=2, новых=1", self.labels)
+
+    def test_publish_moment_is_not_rewritten(self):
+        self.run_collect([[offer("111", addedTimestamp=1796760883)]])
+        result = self.run_collect(
+            [[offer("111", addedTimestamp=1796900000, note="later")]])
+        self.assertEqual(result, (1, 0))
+        # повторная публикация не сдвигает дату появления лота, сырые данные пополняются
+        self.assertEqual(self.listings["111"]["published"], "2026-12-08T20:14:43+00:00")
+        self.assertEqual(self.listings["111"]["raw"]["note"], "later")
+
+    def test_passes_and_owner_marks(self):
+        result = self.run_collect([[offer("1")], [offer("2")], [offer("3")]],
+                                  pages=2, with_all=True)
+        self.assertEqual(result, (3, 3))
+        # сначала две страницы собственников, затем одна всех
+        self.assertEqual([(q["page"]["value"], "is_by_homeowner" in q) for q, _ in self.calls],
+                         [(1, True), (2, True), (1, False)])
+        self.assertEqual(sorted(self.owners), ["1", "2"])
+        self.assertIn("3", self.listings)
+
+    def test_unavailable_api_stops_the_city(self):
+        self.assertIsNone(self.run_collect([None]))
+        self.assertEqual((self.listings, self.owners, self.labels), ({}, {}, []))
+        self.assertEqual(len(self.calls), 1)
+
+
+class TestDoser(NoPause):
+    def setUp(self):
+        super().setUp()
+        self.now = 1_000_000.0
+
+    def test_gap_between_requests(self):
+        parser_cian.api_note(self.now)
+        self.assertAlmostEqual(parser_cian.api_wait(self.now + 1), 3.0)
+        self.assertEqual(parser_cian.api_wait(self.now + 10), 0.0)
+
+    def test_hour_budget(self):
+        for index in range(parser_cian.API_BUDGET_PER_HOUR):
+            parser_cian.api_note(self.now + index * 10)
+        # бюджет выбран: ждать освобождения первого запроса
+        self.assertAlmostEqual(parser_cian.api_wait(self.now + 100), 3500.0)
+        self.assertEqual(parser_cian.api_wait(self.now + 3601), 0.0)
+
+    def test_block_after_captcha(self):
+        parser_cian.api_block(60, "капча", self.now)
+        self.assertGreater(parser_cian.api_blocked(self.now + 59 * 60), 0)
+        self.assertEqual(parser_cian.api_blocked(self.now + 61 * 60), 0)
+        self.assertEqual(parser_cian.api_status()[1], "капча")
+
+    def test_captcha_page_is_a_block(self):
+        body = "<!doctype html><title>Captcha - база объявлений ЦИАН</title>"
+        self.assertTrue(parser_cian.captcha_response(response(200, text=body, kind="text/html")))
+        self.assertFalse(parser_cian.captcha_response(response(200, payload={"data": {}})))
+
+
+class TestFetchApi(NoPause):
+    def setUp(self):
+        super().setUp()
+        self.now = 1_000_000.0
+        self.sleeps = []
+
+    def fetch(self, session, **kwargs):
+        return parser_cian.fetch_api(session, {"jsonQuery": {}}, "метка",
+                                     now=lambda: self.now,
+                                     sleep=self.sleeps.append, **kwargs)
+
+    def test_json_answer(self):
+        session = FakeSession([response(200, {"data": {"offersSerialized": [{"id": 7}]}})])
+        self.assertEqual(parser_cian.offers_of({"data": {"offersSerialized": [1]}}), [1])
+        self.assertEqual(self.fetch(session), [{"id": 7}])
+        self.assertEqual(len(parser_cian._api["stamps"]), 1)
+
+    def test_captcha_pauses_api_for_an_hour(self):
+        # 09.12.2026: ЦИАН отвечает HTTP 200 страницей капчи вместо JSON
+        captcha = ("<!doctype html><html><head><title>Captcha - база объявлений "
+                   "ЦИАН</title></head></html>")
+        session = FakeSession([response(200, text=captcha, kind="text/html;charset=UTF-8")])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(self.fetch(session))
+        self.assertGreater(parser_cian.api_blocked(self.now), 59 * 60)
+        self.assertEqual(parser_cian.api_status()[1], "капча")
+        # пока пауза — в сеть не ходим
+        self.assertIsNone(self.fetch(FakeSession([response(200, {"data": {}})])))
+
+    def test_429_pauses_api(self):
+        session = FakeSession([response(429, text="slow down")])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(self.fetch(session))
+        self.assertEqual(parser_cian.api_status()[1], "HTTP 429")
+        self.assertGreater(parser_cian.api_blocked(self.now), 0)
+
+    def test_other_http_error_is_not_a_block(self):
+        session = FakeSession([response(500, text="oops")])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(self.fetch(session))
+        self.assertEqual(parser_cian.api_blocked(self.now), 0)
+
+    def test_budget_spent_waits_no_longer_than_max_wait(self):
+        for index in range(parser_cian.API_BUDGET_PER_HOUR):
+            parser_cian.api_note(self.now + index * 10)
+        session = FakeSession([response(200, {"data": {}})])
+        # ждать освобождения бюджета пришлось бы 3600 секунд — не ждём в цикле
+        self.assertIsNone(self.fetch(session, max_wait=30.0))
+        self.assertEqual(session.bodies, [])
+
+    def test_small_wait_is_slept(self):
+        parser_cian.api_note(self.now)
+        self.now += 1
+        session = FakeSession([response(200, {"data": {}})])
+        self.assertEqual(self.fetch(session), [])
+        self.assertEqual(len(self.sleeps), 1)
+
+
+class TestRunnerOrder(unittest.TestCase):
+    def test_hot_first_then_the_longest_waiting(self):
+        state = {"Химки": 500.0, "Мытищи": 100.0, "Подольск": 900.0, "cian_regular_last": 0}
+        self.assertEqual(runner.cian_order(["Подольск", "Химки", "Мытищи", "Одинцово"],
+                                            state, {"Одинцово"}),
+                         ["Одинцово", "Мытищи", "Химки", "Подольск"])
+
+    def test_interval_of_city(self):
+        day = {"kind": "day", "hot": ["Одинцово"], "moscow": ["Москва"],
+               "regular": ["Химки"],
+               "intervals": {"hot": 600.0, "moscow": 3600.0, "regular": 3600.0}}
+        self.assertEqual(runner.city_interval("Одинцово", day), 600.0)
+        self.assertEqual(runner.city_interval("Москва", day), 3600.0)
+        night = {"kind": "night", "all": ["Одинцово"], "interval": 3600.0}
+        self.assertEqual(runner.city_interval("Одинцово", night), 3600.0)
+
+    def test_yandex_targets_respect_interval_block_and_hot_limit(self):
+        cities = ["Одинцово", "Химки", "Подольск"]
+        stamps = {"Одинцово": 3000.0, "Химки": 3000.0, "Подольск": 0.0}
+        now = 6000.0   # от последнего захода прошло 3000 секунд
+        # горячий город ходит каждые 10 минут, обычные — раз в час
+        self.assertEqual(runner.yandex_targets(cities, stamps, now, 3600.0,
+                                               {"Одинцово": 600.0}), ["Одинцово", "Подольск"])
+        self.assertEqual(runner.yandex_targets(cities, stamps, now, 3600.0,
+                                               {"Одинцово": 600.0}, block_until=now + 1), [])
+
+
+class TestRunnerCollect(unittest.TestCase):
+    """Цикл runner офлайн: ЦИАН — по одному городу, горячий первым и не чаще
+    своего интервала, обычные — не чаще запроса в REGULAR_GAP секунд."""
+
+    def setUp(self):
+        self.cfg = {"hot": {"cities": ["Одинцово"]}, "yandex": {}}
+        self.plan = {"kind": "night", "all": [], "interval": 600.0}
+        self.state = {}
+        self.api_calls, self.yandex_calls = [], []
+        self.enterContext(mock.patch.object(runner, "runner_get_last", lambda root: dict(self.state)))
+        self.enterContext(mock.patch.object(parser_cian, "region_id_for",
+                                            lambda city, regions=None: REGIONS.get(city)))
+        self.enterContext(mock.patch.object(parser_cian, "api_blocked", lambda now=None: False))
+        self.enterContext(mock.patch.object(parser_cian, "api_status", lambda: (0, "", 0)))
+        import httpclient
+        import parser_yandex
+        self.enterContext(mock.patch.object(httpclient, "session", lambda *args, **kwargs: fake_session()))
+        self.enterContext(mock.patch.object(parser_yandex, "pause", lambda *args, **kwargs: None))
+
+        def fake_api(sess, city, rid, listings, owners, seen, log=print, **kwargs):
+            self.api_calls.append(city)
+            listings[city] = {"city": city}
+            return 1, 0
+        self.enterContext(mock.patch.object(parser_cian, "collect_city_api", fake_api))
+
+        def fake_yandex(targets, data, log=print, stats=None):
+            self.yandex_calls.append(list(targets))
+            if stats is not None:
+                stats["blocked"] = 2
+            return 0, 0, list(targets)
+        self.enterContext(mock.patch.object(parser_yandex, "collect_cities", fake_yandex))
+
+    def collect(self, cities, now):
+        data = {"listings": {}, "owners": []}
+        with contextlib.redirect_stdout(io.StringIO()):
+            done, extra, ran = runner.collect(cities, data, ".", set(), self.cfg,
+                                              self.plan, lambda: now)
+        # как run_cycle: собранные города отмечаются, служебные ключи сохраняются
+        for city in done:
+            self.state[city] = now
+        self.state.update(copy.deepcopy(extra))
+        return done, extra, ran
+
+    def test_hot_city_first_and_regular_paced(self):
+        done, extra, _ = self.collect(["Подольск", "Химки", "Одинцово"], now=10000.0)
+        self.assertEqual(self.api_calls, ["Одинцово", "Подольск"])
+        self.assertEqual(done, ["Одинцово", "Подольск"])
+        self.assertEqual(extra["cian_regular_last"], 10000.0)
+        # новый обычный город — только через REGULAR_GAP секунд после прошлого
+        self.api_calls.clear()
+        self.collect(["Мытищи"], now=10000.0 + 100)
+        self.assertEqual(self.api_calls, [])
+        self.collect(["Мытищи"], now=10000.0 + 200)
+        self.assertEqual(self.api_calls, ["Мытищи"])
+
+    def test_hot_city_waits_for_its_interval(self):
+        self.state = {"Одинцово": 9700.0, "cian_regular_last": 0.0}
+        self.collect(["Одинцово"], now=10000.0)
+        self.assertEqual(self.api_calls, [])   # прошло 300 с — рано (нужно 70 % от 600)
+
+    def test_city_without_region_is_yandex_only(self):
+        done, _, _ = self.collect(["Немчиновка", "Одинцово"], now=10000.0)
+        self.assertEqual(self.api_calls, ["Одинцово"])   # без региона в ЦИАН не ходим
+        self.assertIn("Немчиновка", done)
+        self.assertEqual(self.yandex_calls, [["Немчиновка", "Одинцово"]])
+
+    def test_api_pause_stops_other_cities(self):
+        def fake_api(sess, city, rid, listings, owners, seen, log=print, **kwargs):
+            self.api_calls.append(city)
+            return None
+        with mock.patch.object(parser_cian, "collect_city_api", fake_api), \
+                mock.patch.object(parser_cian, "api_blocked", lambda now=None: True), \
+                mock.patch.object(parser_cian, "api_status", lambda: (600.0, "капча", 3)):
+            done, _, _ = self.collect(["Одинцово", "Химки", "Подольск"], now=10000.0)
+        self.assertEqual(self.api_calls, ["Одинцово"])
+        self.assertEqual(done, [])
+
+    def test_spam_of_captcha_pauses_yandex(self):
+        done, extra, ran = self.collect(["Одинцово"], now=10000.0)
+        self.assertTrue(ran)
+        # на всех запросах капча и ни одной страницы — общая пауза Яндекса
+        self.assertGreater(extra["yandex_block_until"], 10000.0)
+        self.assertEqual(extra["yandex"], {"Одинцово": 10000.0})
+        self.assertEqual(extra["yandex_stats"]["blocked"], 2)
+        self.assertIn("Одинцово", done)
+
+    def test_yandex_not_due(self):
+        self.state = {"yandex": {"Одинцово": 9900.0}}
+        _, _, ran = self.collect(["Одинцово"], now=10000.0)
+        self.assertEqual((self.yandex_calls, ran), ([], False))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

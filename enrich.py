@@ -198,6 +198,16 @@ def captured_at_of(rec, raw):
     return None
 
 
+def activated_at_of(raw):
+    """Последнее поднятие объявления: у ЦИАН — addedTimestamp (unix-секунды).
+    Для нового объявления совпадает с датой создания, для старого — момент,
+    когда собственник поднял его снова («вторая волна»)."""
+    added = raw.get("addedTimestamp")
+    if isinstance(added, (int, float)) and not isinstance(added, bool) and added > 0:
+        return datetime.fromtimestamp(int(added), timezone.utc).isoformat()
+    return None
+
+
 def enrich(lid, rec):
     """Все поля обогащения + цена и дата первой точки для price_history."""
     rec = rec or {}
@@ -255,6 +265,7 @@ def enrich(lid, rec):
         "deal_flags": deal_flags(description, rooms, nb_status),
         "price": price_of(rec, raw),
         "captured_at": captured_at_of(rec, raw),
+        "activated_at": activated_at_of(raw),
     }
 
 
@@ -264,4 +275,5 @@ ENRICH_COLUMNS = (
     "build_year", "building_material", "balconies_count", "loggias_count",
     "ceiling_height", "is_by_homeowner", "is_calltracking_enabled",
     "description_short", "condition_notes", "newbuilding_status", "deal_flags",
+    "activated_at",
 )

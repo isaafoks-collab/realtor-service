@@ -144,8 +144,12 @@ def captcha_hit(resp):
     return bool(m and m.group(1).strip().startswith("Вы не робот"))
 
 
-def collect_cities(targets, data, log=print):
+def collect_cities(targets, data, log=print, stats=None):
+    """Сбор по городам. stats (по желанию) — счётчики для статуса: «pages» —
+    успешных страниц, «blocked» — капч, «skipped» — сетевых и HTTP-сбоев."""
     total, owners, blocked = 0, 0, []
+    if stats is None:
+        stats = {}
     for city in targets:
         slug = slug_for(city)
         for tag, suffix in (("обычные", ""), ("без-посредников", "bez-posrednikov/")):
@@ -168,13 +172,16 @@ def collect_cities(targets, data, log=print):
                     continue
                 break
             if skip or r is None:
+                stats["skipped"] = stats.get("skipped", 0) + 1
                 continue
             if r.status_code != 200:
                 log("[ПРОПУСК] %s (%s): HTTP %d" % (city, tag, r.status_code))
+                stats["skipped"] = stats.get("skipped", 0) + 1
                 pause(6)
                 continue
             if captcha_hit(r):
                 log("[БЛОК] %s (%s): Яндекс отдал капчу вместо каталога" % (city, tag))
+                stats["blocked"] = stats.get("blocked", 0) + 1
                 if city not in blocked:
                     blocked.append(city)
                 pause(6)
@@ -195,6 +202,8 @@ def collect_cities(targets, data, log=print):
             cnt_owner = sum(1 for rec in uniq.values() if rec["is_owner"])
             total += len(uniq)
             owners += cnt_owner
+            stats["pages"] = stats.get("pages", 0) + 1
+            stats["new"] = stats.get("new", 0) + new
             log("[OK] %s (%s): найдено=%d, новых=%d, частников=%d" %
                 (city, tag, len(uniq), new, cnt_owner))
             pause(6)

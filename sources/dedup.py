@@ -38,6 +38,7 @@ if ROOT not in sys.path:
 
 import db_schema
 import owner_classifier
+from contacts import canonical_url
 from geo import normalize as normalize_city
 from sources import cian, telegram, vk, yandex
 from sources.base import RawListing, SourceBlocked, SourceError
@@ -435,8 +436,11 @@ def merge_listing(conn, listing_id, raw, addr_norm):
 
 
 def _new_url(raw):
+    # адрес любой карточки — в каноническом виде: иначе одна и та же
+    # карточка ЦИАН ложится второй строкой (адаптеры брали fullUrl с
+    # поддоменом города и параметром поиска)
     if raw.url:
-        return raw.url
+        return canonical_url(raw.url)
     return "https://%s/%s" % (raw.source, quote(raw.source_id, safe=""))
 
 

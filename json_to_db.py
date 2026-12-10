@@ -9,7 +9,7 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 
-from contacts import contacts_of
+from contacts import contacts_of, listing_url
 import db_schema
 from enrich import ENRICH_COLUMNS, enrich
 from geo import normalize
@@ -140,9 +140,10 @@ def convert(conn, listings, owners):
     for lid, rec in listings.items():
         rec = rec or {}
         raw = rec.get("raw") or {}
-        url = (rec.get("url") or ("https://www.cian.ru/sale/flat/%s/" % lid))
-        if "mlSearchSessionGuid" in url:
-            url = url.split("mlSearchSessionGuid")[0].rstrip("?&")
+        # ключ строки — канонический адрес (contacts.canonical_url): адрес
+        # объявления с поддоменом города или параметром поиска не создаёт
+        # вторую строку того же лота
+        url = listing_url(lid, rec)
         old = conn.execute(
             "SELECT price, first_seen, price_dropped, is_owner, agent_risk, "
             "detected_at, sent_at, published_at, phone, phone_is_calltracking, "

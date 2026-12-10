@@ -5,9 +5,42 @@
 Нет поля — None. Из описания адрес и телефон не выдумываем.
 """
 import re
+from urllib.parse import urlsplit
 
 MAX_ADDRESS = 300
 MAX_PHOTO = 500
+# Путь объявления на cian.ru: /<сделка>/<тип объекта>/<id>/
+CIAN_PATH_RE = re.compile(r"^(/[a-z]+/[a-z0-9]+/\d+)/?$")
+CIAN_SITE = "https://www.cian.ru"
+
+
+def canonical_url(url):
+    """Ключ лота в базе — один адрес на объявление.
+
+    У объявления ЦИАН много адресов: поддомен города (odintsovo.cian.ru,
+    m.cian.ru) и параметры поиска (?context=…, ?mlSearchSessionGuid=…).
+    Адаптеры Фазы 2 брали такой адрес из fullUrl оффера, а конвейер пишет
+    https://www.cian.ru/sale/flat/<id>/ — одно объявление лежало в базе
+    двумя строками (10.12.2026). Любой адрес объявления на cian.ru даёт
+    один ключ: главный домен и путь без параметров. Прочие адреса (Яндекс,
+    посты в соцсетях, где параметры — часть адреса) не меняются, кроме
+    прежнего правила про mlSearchSessionGuid. Пустой адрес — ''.
+    """
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    try:
+        parts = urlsplit(text)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        host = ""
+    if host == "cian.ru" or host.endswith(".cian.ru"):
+        match = CIAN_PATH_RE.match(parts.path)
+        if match:
+            return CIAN_SITE + match.group(1) + "/"
+    if "mlSearchSessionGuid" in text:
+        return text.split("mlSearchSessionGuid")[0].rstrip("?&")
+    return text
 
 
 def clean_text(value, limit):
@@ -174,8 +207,8 @@ def contacts_of(rec):
 
 
 def listing_url(lid, rec):
+    """Адрес лота в базе: из записи — в каноническом виде (canonical_url),
+    иначе адрес объявления ЦИАН по id."""
     rec = rec or {}
-    url = rec.get("url") or ("https://www.cian.ru/sale/flat/%s/" % lid)
-    if "mlSearchSessionGuid" in url:
-        url = url.split("mlSearchSessionGuid")[0].rstrip("?&")
-    return url
+    return canonical_url(rec.get("url")) or (
+        "https://www.cian.ru/sale/flat/%s/" % lid)

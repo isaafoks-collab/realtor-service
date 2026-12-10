@@ -7,7 +7,7 @@
 from datetime import datetime, timezone
 
 import parser_cian
-from contacts import contacts_of
+from contacts import canonical_url, contacts_of
 from sources.base import RawListing, SourceError
 
 
@@ -59,10 +59,11 @@ def to_raw(offer, city, is_owner=False):
     author_type = user_type or ("OWNER" if homeowner == 1 else None)
     photos = [photo] if photo else []
     description = raw.get("description")
-    url = (raw.get("fullUrl") or
-           "https://www.cian.ru/sale/flat/%s/" % lid)
-    if "mlSearchSessionGuid" in url:
-        url = url.split("mlSearchSessionGuid")[0].rstrip("?&")
+    # адрес лота — канонический: fullUrl оффера несёт поддомен города и
+    # параметр поиска, и лот ложился в базу второй строкой рядом со строкой
+    # конвейера (contacts.canonical_url)
+    url = canonical_url(raw.get("fullUrl")) or (
+        "https://www.cian.ru/sale/flat/%s/" % lid)
     return RawListing(
         source="cian",
         source_id=str(lid),

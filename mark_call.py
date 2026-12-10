@@ -27,6 +27,7 @@ sys.path.insert(0, ROOT)
 
 import db_schema
 import owner_classifier
+from contacts import canonical_url
 
 DEFAULT_DB = os.path.join(ROOT, "listings.db")
 AGENT = "agent"
@@ -43,7 +44,9 @@ def resolve_listing(conn, ref):
     (/sale/flat/<id>/, /offer/<id>/, t.me/<канал>/<id>). None — не найден;
     ValueError — id подходит нескольким лотам.
     """
-    ref = (ref or "").strip()
+    # адрес объявления ЦИАН приводит к одному виду: ссылка из карточки
+    # площадки несёт поддомен города и параметр поиска (?context=…)
+    ref = canonical_url((ref or "").strip())
     if not ref:
         return None
     row = conn.execute("SELECT url FROM listings WHERE url=?",

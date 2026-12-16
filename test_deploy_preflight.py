@@ -111,6 +111,20 @@ class WorkflowCase(unittest.TestCase):
         # Ручной запуск без файла секретов их не трогает.
         self.assertIn("[ -f /tmp/realtor.env ]", text)
 
+    def test_bootstrap_journal_tails_are_bounded(self):
+        # 16.12.2026: на VPS журнал ~700 МБ на медленном диске — два «хвоста
+        # журнала» в конце деплоя читались 12 минут (из 27). Чтение — по
+        # индексу юнита и с пределом времени: не успел — деплой идёт дальше.
+        with open(os.path.join(HERE, "deploy", "bootstrap-vps.sh"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        reads = [line for line in text.splitlines() if "journalctl" in line]
+        self.assertEqual(len(reads), 2)
+        for line in reads:
+            self.assertIn("timeout ", line)
+            self.assertIn("_SYSTEMD_UNIT=", line)
+            self.assertNotIn(" -u ", line)
+
     def test_site_check_replaces_dead_workflows(self):
         # 03.12.2026: daily-parse (ЦИАН с адресов GitHub отдаёт пустоту) и
         # watchdog-db (следил за базой в git, а её там нет) краснели всегда.

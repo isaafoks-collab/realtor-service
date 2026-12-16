@@ -47,15 +47,18 @@ sudo systemctl daemon-reload
 sudo systemctl enable realtor-webapp
 sudo systemctl restart realtor-webapp
 
-# 5) Проверка на месте: сначала весь журнал, потом итоговый код.
+# 5) Проверка на месте: сначала журнал, потом итоговый код.
+# Журнал на VPS — сотни МБ на медленном диске: чтение «хвостов» через -u шло
+# минутами (16.12.2026 — 12 минут из 27). Поэтому по индексу юнита и с
+# пределом времени: не успело — деплой идёт дальше, журнал можно прочитать после.
 sleep 10
 set +e
 sudo systemctl is-active realtor-runner realtor-webapp
 ACTIVE=$?
 echo "--- runner: последние строки работы (без секретов) ---"
-sudo journalctl -u realtor-runner -n 40 --no-pager || true
+sudo timeout 30 journalctl _SYSTEMD_UNIT=realtor-runner.service -n 40 --no-pager || true
 echo "--- webapp: последние строки ---"
-sudo journalctl -u realtor-webapp -n 15 --no-pager || true
+sudo timeout 30 journalctl _SYSTEMD_UNIT=realtor-webapp.service -n 15 --no-pager || true
 # Живость webapp: 200 "ok" без обращения к базе. Не 200 — деплой красный.
 ./venv/bin/python -c "import urllib.request; print('webapp /health:', urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=10).read().decode())"
 HEALTH=$?

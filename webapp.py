@@ -255,8 +255,9 @@ def room_options(db_path):
 def backup_age_hours(db_path):
     """Сколько часов назад сделана свежая копия базы — утренний прогон кладёт
     её в backups/ рядом с базой. None — копий нет. Наружная проверка (site-check)
-    так видит, что утренний прогон перестал делать копии: с сервера Telegram
-    недоступен, о сбое прогона больше некому сообщить."""
+    так видит, что утренний прогон перестал делать копии: оповещения с сервера
+    не уходят (Telegram не используется с 09.12.2026), тревога пишется в ленту
+    сайта (alerts.py)."""
     folder = os.path.join(os.path.dirname(os.path.abspath(db_path)), "backups")
     try:
         stamps = [os.path.getmtime(os.path.join(folder, name))

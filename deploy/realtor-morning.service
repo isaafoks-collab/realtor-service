@@ -1,5 +1,5 @@
 [Unit]
-Description=Realtor - утренний прогон: парсинг ЦИАН+Яндекс, сводка в Telegram, копия базы
+Description=Realtor - утренний прогон: копия базы, сводка на сайт, витрина (разбор - если конвейер не работает)
 After=network-online.target
 Wants=network-online.target
 

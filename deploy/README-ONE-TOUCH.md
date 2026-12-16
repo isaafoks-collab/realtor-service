@@ -27,9 +27,11 @@
    включит таймер и СРАЗУ запустит первый прогон.
 
 4. Проверь глазами первый прогон:
-   journalctl -u realtor-morning -n 60 --no-pager
-   - «Разбор данных завершён» — парсинг ок;
-   - «[СВОДКА] отправлено: N лотов» — сводка ушла риэлтору в Telegram.
+   journalctl _SYSTEMD_UNIT=realtor-morning.service -n 60 --no-pager
+   - «morning: разбор делает конвейер (realtor-runner) — шаг пропущен» —
+     сбор идёт круглосуточно в конвейере, прогон идёт дальше;
+   - «morning: копия базы …» и «morning: прогон завершён» — копия, сводка
+     на сайт (`data/digest.json`) и витрина сделаны.
 
 5. Ответь слону в чат «deploys» (или в очередь most/ochered-komand.txt).
    Дальше слон сам: возьмёт деплой под контроль, поставит SSH-ключ,
@@ -38,8 +40,11 @@
 
 ## Что если что-то упало
 
-- Человек получит Telegram-сообщение «[СБОЙ] утренний прогон на VPS» (автоматически).
-- Диагностика: journalctl -u realtor-morning -n 100 --no-pager
+- Тревога «[СБОЙ] утренний прогон на VPS» — в ленту тревог сайта
+  (`alerts.py` → `data/alerts.json`) и в журнал юнита. Telegram не
+  используется с 09.12.2026.
+- Диагностика: journalctl _SYSTEMD_UNIT=realtor-morning.service -n 100 --no-pager
+  (чтение с `-u … --since` на диске VPS идёт минутами)
 - Повторный прогон руками: systemctl start realtor-morning.service
 
 ## Память (1 ГБ)

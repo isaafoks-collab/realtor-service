@@ -5,6 +5,7 @@
 """
 import glob
 import io
+import inspect
 import json
 import os
 import contextlib
@@ -189,6 +190,45 @@ class RunnerCycleCase(unittest.TestCase):
             self.assertEqual(sorted(store["listings"]), ["111", "y_1", "y_9"])
             self.assertIn("АВАРИЯ", out.getvalue())
             self.assertEqual(len(glob.glob(path + ".corrupt-*")), 1)
+        finally:
+            for name, value in saved.items():
+                setattr(runner, name, value)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_run_cycle_frees_the_buffer_before_conversion(self):
+        # VPS (890 МБ): конвейер держал свою копию буфера, пока конвертер
+        # читал вторую, — сайт замирал на пересчёте вердиктов (10–16.12.2026).
+        # Конвертеру копия цикла не нужна: буфер уже записан на диск.
+        saved = {name: getattr(runner, name) for name in (
+            "collect", "run_convert", "queue_new_owners", "runner_get_last",
+            "runner_set_last", "cycle_plan")}
+        tmp = tempfile.mkdtemp(prefix="runner_free_")
+        try:
+            held = []
+
+            def fake_collect(cities, data, root, seen, cfg=None, plan=None):
+                data["listings"]["y_9"] = {"url": "https://realty.yandex.ru/offer/9/"}
+                return cities, {}, True
+
+            def fake_convert(root):
+                cycle = inspect.currentframe().f_back
+                held.append([name for name in ("raw", "data", "seen")
+                             if cycle.f_locals.get(name)])
+                return True
+
+            runner.collect = fake_collect
+            runner.run_convert = fake_convert
+            runner.queue_new_owners = lambda *args, **kwargs: None
+            runner.runner_get_last = lambda root: {}
+            runner.runner_set_last = lambda root, state: None
+            runner.cycle_plan = lambda cfg, now, last: {
+                "kind": "day", "hot": ["Одинцово"], "regular": [], "moscow": [],
+                "intervals": {}}
+            self.assertTrue(runner.run_cycle({}, tmp))
+            with open(os.path.join(tmp, "data", "listings.json"),
+                      encoding="utf-8") as handle:
+                self.assertEqual(list(json.load(handle)["listings"]), ["y_9"])
+            self.assertEqual(held, [[]])
         finally:
             for name, value in saved.items():
                 setattr(runner, name, value)

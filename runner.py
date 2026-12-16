@@ -16,6 +16,7 @@
 Надёжность (H1-H3): ошибка одного города не роняет цикл, каждый выход
 в сеть под таймаутами и повторами, зависший запрос не подвешивает цикл.
 """
+import gc
 import json
 import os
 import pathlib
@@ -328,6 +329,7 @@ def run_cycle(cfg, root):
         raw = jsonstore.load_store(data_path, log)
         if "listings" in raw:
             data = {"listings": raw["listings"], "owners": raw.get("owners", [])}
+        del raw
     seen = set(data["listings"])
     start_iso = datetime.now(timezone.utc).isoformat()
 
@@ -349,6 +351,11 @@ def run_cycle(cfg, root):
     os.makedirs(os.path.dirname(data_path), exist_ok=True)
     jsonstore.dump_atomic(data_path, {"listings": data["listings"],
                                       "owners": data["owners"]})
+    # Конвертер читает буфер с диска — копия цикла ему уже не нужна. На VPS
+    # (890 МБ) две копии буфера не помещались в память: сайт замирал до
+    # минуты на пересчёте вердиктов (10–16.12.2026).
+    data = seen = None
+    gc.collect()
     if run_convert(root):
         queue_new_owners(DB_PATH, since_iso=start_iso, period_kind=plan["kind"])
 

@@ -14,6 +14,7 @@ on:
       - "owner_check.py"
       - "httpclient.py"
       - "db_schema.py"
+      - "db_backup.py"
       - "metrics.py"
       - "watchdog_db.py"
       - "cities.py"

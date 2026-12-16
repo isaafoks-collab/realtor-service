@@ -73,7 +73,7 @@ class WorkflowCase(unittest.TestCase):
             text = handle.read()
         for name in ("owner_classifier.py", "owner_rules.json", "mark_call.py",
                      "miniapp.py", "webapp.py", "lead_link.py", "jsonstore.py",
-                     "redact.py", "sources/**"):
+                     "redact.py", "runlog.py", "db_backup.py", "sources/**"):
             self.assertIn('"%s"' % name, text, name)
 
     def test_env_file_step_carries_free_code(self):

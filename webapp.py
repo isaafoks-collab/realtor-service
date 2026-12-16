@@ -7,6 +7,8 @@
 
 API:
     GET /api/search?city=<город>&rooms=<n|studio>&sort=price_asc|price_desc&limit=10..50
+    GET /api/status — состояние конвейера и последнего прогона (открыто, числа)
+    GET /status — журнал прогонов парсера, тревоги, сводка (по коду доступа)
 
 Правило: чего нет в базе — прочерк «—» на странице. Динамика цены
 считается только по реальным точкам price_history; из одной точки
@@ -26,7 +28,10 @@ from urllib.parse import parse_qs, urlparse
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
+import alerts
+import daily_digest
 import db_schema
+import runlog
 import watchdog_db
 from owner_classifier import OWNER_SQL
 
@@ -252,22 +257,34 @@ def room_options(db_path):
     return values
 
 
+def _backup_copies(db_path):
+    """[(время, имя)] копий базы в backups/ рядом с базой — их кладёт туда
+    утренний прогон."""
+    folder = os.path.join(os.path.dirname(os.path.abspath(db_path)), "backups")
+    try:
+        return [(os.path.getmtime(os.path.join(folder, name)), name)
+                for name in os.listdir(folder)
+                if name.startswith("listings_backup_")]
+    except OSError:
+        return []
+
+
 def backup_age_hours(db_path):
     """Сколько часов назад сделана свежая копия базы — утренний прогон кладёт
     её в backups/ рядом с базой. None — копий нет. Наружная проверка (site-check)
     так видит, что утренний прогон перестал делать копии: оповещения с сервера
     не уходят (Telegram не используется с 09.12.2026), тревога пишется в ленту
     сайта (alerts.py)."""
-    folder = os.path.join(os.path.dirname(os.path.abspath(db_path)), "backups")
-    try:
-        stamps = [os.path.getmtime(os.path.join(folder, name))
-                  for name in os.listdir(folder)
-                  if name.startswith("listings_backup_")]
-    except OSError:
+    copies = _backup_copies(db_path)
+    if not copies:
         return None
-    if not stamps:
-        return None
-    return round((time.time() - max(stamps)) / 3600.0, 2)
+    return round((time.time() - max(stamp for stamp, _ in copies)) / 3600.0, 2)
+
+
+def latest_backup(db_path):
+    """Имя свежей копии базы или None."""
+    copies = _backup_copies(db_path)
+    return max(copies)[1] if copies else None
 
 
 # --- Страница ---------------------------------------------------------------
@@ -326,11 +343,14 @@ PAGE = """<!doctype html>
   .dynamics.up {{ color: var(--up); }}
   .dynamics.down {{ color: var(--down); }}
   .dynamics.neutral {{ color: var(--muted); font-weight: 400; }}
+  .indicator {{ font-size: .9rem; color: var(--muted); margin: -.7rem 0 1rem; }}
+  .indicator.warn {{ color: var(--warn-text); font-weight: 600; }}
   a {{ color: var(--accent); }}
 </style>
 </head>
 <body>
 <h1>Поиск лотов</h1>
+{indicator}
 <form method="get" action="/">
   <label>Город
     <select name="city">
@@ -483,7 +503,380 @@ def render_page(db_path, params):
             (n, " selected" if n == limit else "", n) for n in (10, 20, 30, 50)),
         summary=summary,
         cards="\n".join(cards) if cards else "<p class=\"muted\">Пусто.</p>",
+        indicator=alert_indicator(),
     )
+
+
+# --- Журнал прогонов (/status) ----------------------------------------------
+
+def data_file(name):
+    """Файл в data/ рядом с webapp.py, а не в текущем каталоге."""
+    return os.path.join(ROOT, "data", name)
+
+
+def alert_indicator():
+    """Строка под заголовком витрины: есть ли тревоги за сутки. Витрина
+    открыта всем — поэтому только числа; тексты и журнал прогонов — на
+    /status по коду доступа."""
+    try:
+        counts = alerts.summary(24, path=data_file("alerts.json"))
+    except Exception:  # noqa: BLE001 - индикатор не должен ронять страницу
+        return ""
+    if counts["error"] or counts["warn"]:
+        return ('<p class="indicator warn">Тревог за сутки: ошибок %d, '
+                'предупреждений %d — <a href="/status">журнал прогонов</a></p>'
+                % (counts["error"], counts["warn"]))
+    return ('<p class="indicator">Тревог за сутки нет · '
+            '<a href="/status">журнал прогонов</a></p>')
+
+
+def status_view(db_path, limit=60, now=None):
+    """Всё, что показывает /status: журнал прогонов и лента тревог
+    (runlog.view) плюс база, копия и сводка собственников. База занята
+    (конвейер пишет) — страница всё равно откроется, с прочерком."""
+    picture = runlog.view(os.path.join(ROOT, "data"), limit=limit, now=now)
+    picture["fresh_min"] = None
+    try:
+        visible = search(db_path, limit=1)["total"]
+        conn = sqlite3.connect(db_path, timeout=5)
+        try:
+            picture["db"] = {
+                "listings": conn.execute(
+                    "SELECT COUNT(*) FROM listings").fetchone()[0],
+                "owners": visible}
+        finally:
+            conn.close()
+        picture["fresh_min"] = watchdog_db.freshness_minutes(db_path)
+    except Exception as error:  # noqa: BLE001 - база занята: честный прочерк
+        picture["db"] = {"error": "%s: %s" % (type(error).__name__, error)}
+    picture["backup_age_h"] = backup_age_hours(db_path)
+    picture["backup_name"] = latest_backup(db_path)
+    picture["digest"] = daily_digest.load_digest(data_file("digest.json"))
+    return picture
+
+
+def public_status(picture):
+    """Открытая часть /api/status — числа и время, без текстов ошибок:
+    запрос без кода доступа может отправить кто угодно."""
+    last = picture.get("last_run")
+    run = None
+    if last:
+        run = {key: last.get(key) for key in (
+            "at", "mode", "dur_s", "status", "new", "queued", "convert",
+            "cian_waiting", "yandex")}
+        run["planned"] = len(last.get("planned") or [])
+        run["collected"] = len(last.get("collected") or [])
+    counts = picture["alert_counts"]
+    return {
+        "generated_at": picture["generated_at"], "runner": picture["runner"],
+        "last_run": run, "totals": picture["totals"],
+        "alert_counts": {key: counts[key] for key in ("error", "warn", "info")},
+        "db": picture.get("db"), "fresh_min": picture.get("fresh_min"),
+        "backup_age_h": picture.get("backup_age_h"),
+    }
+
+
+STATUS_STYLE = """
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    max-width: 1100px; margin: 0 auto; padding: 1rem; background: #fff;
+    color: #1a1a1a; font-size: 16px; line-height: 1.45; }
+  h1 { font-size: 1.5rem; margin: .5rem 0 .3rem; }
+  h2 { font-size: 1.15rem; margin: 1.5rem 0 .5rem; }
+  a { color: #0b57d0; }
+  .muted { color: #5b6470; font-size: .9rem; }
+  .verdict { padding: .6rem .9rem; border-radius: 10px; font-weight: 600;
+    background: #eef4ff; border: 1px solid #c9daf8; }
+  .verdict.bad { background: #fff4e5; border-color: #f3c98b; color: #8a4b00; }
+  .verdict.worse { background: #fee4e2; border-color: #f5b5b1; color: #b42318; }
+  .cards { display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: .7rem; margin: 1rem 0; }
+  .card { background: #f7f8fa; border: 1px solid #dfe3e8; border-radius: 12px;
+    padding: .7rem .9rem; }
+  .card b { display: block; margin-bottom: .2rem; }
+  .table { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+  th, td { text-align: left; padding: .35rem .5rem;
+    border-bottom: 1px solid #dfe3e8; vertical-align: top; }
+  th { color: #5b6470; font-weight: 600; white-space: nowrap; }
+  td.num { text-align: right; white-space: nowrap; }
+  .st { display: inline-block; padding: .05rem .5rem; border-radius: 999px;
+    font-size: .8rem; font-weight: 600; white-space: nowrap;
+    background: #e7f6ec; color: #067647; }
+  .st.warn { background: #fff4e5; color: #8a4b00; }
+  .st.fail { background: #fee4e2; color: #b42318; }
+  .st.skip, .st.start, .st.info { background: #eef1f5; color: #5b6470; }
+  .note { display: block; }
+  .note.error { color: #b42318; }
+  .note.warn { color: #8a4b00; }
+  .note.info { color: #5b6470; }
+  ul.feed { list-style: none; padding: 0; }
+  ul.feed li { padding: .35rem 0; border-bottom: 1px solid #eceff3; }
+  .empty { color: #5b6470; }
+  form.inline { display: flex; gap: .5rem; margin: 1rem 0; }
+  input, button { font-size: 1rem; padding: .45rem .6rem; border-radius: 8px;
+    border: 1px solid #dfe3e8; }
+  button { background: #0b57d0; color: #fff; border-color: #0b57d0;
+    cursor: pointer; font-weight: 600; }
+"""
+
+STATUS_PAGE = """<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Журнал прогонов — realtor-service</title>
+<style>@STYLE@</style>
+</head>
+<body>
+<h1>Журнал прогонов парсера</h1>
+<p class="muted">Обновлено @GENERATED@ МСК · <a href="/status">обновить</a> ·
+<a href="/">поиск лотов</a> · <a href="/app">Mini App</a></p>
+<p class="verdict @STATE_CLASS@">Конвейер: @STATE_TEXT@</p>
+<div class="cards">@CARDS@</div>
+<h2>Прогоны <span class="muted">— последние @SHOWN@, новые сверху</span></h2>
+<div class="table">@RUNS@</div>
+<h2>Тревоги <span class="muted">@ALERT_TOTALS@</span></h2>
+@ALERTS@
+<h2 id="digest">Сводка собственников за 24 часа</h2>
+@DIGEST@
+</body>
+</html>
+"""
+
+STATUS_LOGIN = """<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Журнал прогонов — вход — realtor-service</title>
+<style>@STYLE@</style>
+</head>
+<body>
+<h1>Журнал прогонов парсера</h1>
+<p>Страница открыта только по коду доступа — тот же, что в Mini App:
+на ней тексты ошибок и сводка собственников.</p>
+@MESSAGE@
+<form class="inline" method="post" action="/status">
+  <input type="password" name="code" placeholder="код доступа"
+         autocomplete="current-password" autofocus required>
+  <button type="submit">Войти</button>
+</form>
+</body>
+</html>
+"""
+
+STATE_CLASS = {"ok": "", "busy": "", "silent": "bad", "unknown": "bad",
+               "down": "worse", "stuck": "worse"}
+
+
+def _duration(seconds):
+    seconds = max(0, runlog.to_int(seconds))
+    if seconds < 60:
+        return "%d с" % seconds
+    return "%d мин %02d с" % divmod(seconds, 60)
+
+
+def _badge(status):
+    status = status if status in runlog.STATUS_LABELS else "ok"
+    label = runlog.STATUS_LABELS[status]
+    return '<span class="st %s">%s</span>' % (
+        "" if status == "ok" else status, html.escape(label))
+
+
+def _notes_html(notes, more=0):
+    out = []
+    for note in notes or []:
+        if not isinstance(note, dict):
+            continue
+        level = note.get("level")
+        level = level if level in ("error", "warn", "info") else "info"
+        times = runlog.to_int(note.get("n"))
+        out.append('<span class="note %s">%s%s</span>' % (
+            level, html.escape(str(note.get("text") or "")),
+            " ×%d" % times if times > 1 else ""))
+    if runlog.to_int(more):
+        out.append('<span class="note info">ещё замечаний: %d</span>'
+                   % runlog.to_int(more))
+    return "".join(out)
+
+
+def _run_row(row):
+    when = runlog.fmt_msk(runlog.parse_time(row.get("at")))
+    lead = "%s %s" % (when, _badge(row.get("status")))
+    kind = row.get("kind")
+    if kind != "cycle":
+        what = {"morning": "утренний прогон", "start": "запуск конвейера"
+                }.get(kind, kind or "—")
+        return [lead, html.escape(what), DASH, DASH, DASH, DASH, DASH, DASH,
+                html.escape(str(row.get("text") or DASH))]
+    planned = row.get("planned") or []
+    collected = list(row.get("collected") or [])
+    what = "%s: %s" % ("ночь" if row.get("mode") == "night" else "день",
+                       "все %d гор." % len(planned) if row.get("mode") == "night"
+                       else "%d гор." % len(planned))
+    cities = ", ".join(str(city) for city in collected[:6])
+    if len(collected) > 6:
+        cities += " и ещё %d" % (len(collected) - 6)
+    yandex = row.get("yandex") if isinstance(row.get("yandex"), dict) else {}
+    pages = "%d / %d" % (runlog.to_int(yandex.get("pages")),
+                         runlog.to_int(yandex.get("blocked"))) \
+        if runlog.to_int(yandex.get("cities")) else DASH
+    notes = _notes_html(row.get("notes"), row.get("notes_more"))
+    if row.get("error"):
+        notes = ('<span class="note error">%s</span>'
+                 % html.escape(str(row["error"]))) + notes
+    if runlog.to_int(row.get("cian_waiting")):
+        notes += ('<span class="note warn">ЦИАН: городов ждут своей очереди —'
+                  ' %d</span>' % runlog.to_int(row.get("cian_waiting")))
+    return [lead, html.escape(what), _duration(row.get("dur_s")),
+            html.escape(cities) if cities else DASH,
+            runlog.to_int(row.get("new")),
+            {"ok": "ок", "fail": "сбой"}.get(row.get("convert"), DASH),
+            runlog.to_int(row.get("queued")), pages, notes or DASH]
+
+
+RUNS_HEAD = ("<table><tr><th>Время МСК</th><th>Что</th><th>Длился</th>"
+             "<th>Города собраны</th><th class=\"num\">Новых лотов</th>"
+             "<th>В базу</th><th class=\"num\">Собственников в очередь</th>"
+             "<th>Яндекс: страниц / капча</th><th>Замечания</th></tr>")
+
+
+def _runs_html(rows):
+    if not rows:
+        return '<p class="empty">Прогонов ещё не записано.</p>'
+    out = [RUNS_HEAD]
+    for row in rows:
+        cells = "".join('<td class="%s">%s</td>' % (
+            "num" if index in (4, 6) else "", cell)
+            for index, cell in enumerate(_run_row(row)))
+        out.append("<tr>%s</tr>" % cells)
+    out.append("</table>")
+    return "".join(out)
+
+
+def _cards_html(picture):
+    db = picture.get("db") or {}
+    if db.get("error"):
+        base = "ошибка: %s" % html.escape(str(db["error"]))
+    else:
+        base = "лотов %s · собственников %s" % (db.get("listings", DASH),
+                                                db.get("owners", DASH))
+    fresh = picture.get("fresh_min")
+    base += "<br>свежесть: %s" % (
+        DASH if fresh is None else runlog.fmt_age(fresh))
+    age = picture.get("backup_age_h")
+    copy = "%s назад" % (DASH if age is None else runlog.fmt_age(age * 60))
+    if picture.get("backup_name"):
+        copy += '<br><span class="muted">%s</span>' % html.escape(
+            str(picture["backup_name"]))
+    totals = picture["totals"]
+    digest = picture.get("digest") or {}
+    if digest:
+        extra = ""
+        if runlog.to_int(digest.get("over_limit")):
+            extra = ", сверх лимита %d" % runlog.to_int(digest["over_limit"])
+        summary = "%s · собственников %d%s" % (
+            runlog.fmt_msk(runlog.parse_time(digest.get("at"))),
+            runlog.to_int(digest.get("count")), extra)
+    else:
+        summary = "ещё не записывалась"
+    cards = [
+        ("База", base), ("Копия базы", copy),
+        ("За сутки", "прогонов %d · сбоев %d<br>новых лотов %d · "
+         "собственников в очередь %d" % (
+             totals["runs"], totals["failed"], totals["new"],
+             totals["queued"])),
+        ("Сводка за 24 часа", summary),
+    ]
+    return "".join('<div class="card"><b>%s</b>%s</div>' % card
+                   for card in cards)
+
+
+def _alerts_html(picture):
+    counts = picture["alert_counts"]
+    total = "за сутки: ошибок %d, предупреждений %d, сообщений %d" % (
+        counts["error"], counts["warn"], counts["info"])
+    if not picture["alerts"]:
+        return total, '<p class="empty">Тревог нет.</p>'
+    out = ['<ul class="feed">']
+    for item in picture["alerts"]:
+        level = item.get("level")
+        label = {"error": "ошибка", "warn": "предупреждение",
+                 "info": "сообщение"}.get(level, "сообщение")
+        repeats = runlog.to_int(item.get("repeats"))
+        out.append('<li>%s %s МСК — <span class="note">%s</span>%s</li>' % (
+            _badge("fail" if level == "error" else
+                   "warn" if level == "warn" else "info"),
+            runlog.fmt_msk(runlog.parse_time(item.get("last_at")
+                                             or item.get("at"))),
+            html.escape(str(item.get("text") or "")),
+            " (повторов: %d)" % repeats if repeats else ""))
+    out.append("</ul>")
+    return total, "".join(out)
+
+
+def _digest_html(digest):
+    items = digest.get("items") if digest else None
+    if not items:
+        return ('<p class="empty">Сводка ещё не записана — или за сутки не было '
+                'новых собственников.</p>')
+    out = ['<ul class="feed">']
+    for item in items[:40]:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "")
+        link = (' · <a href="%s" target="_blank" rel="noopener noreferrer">'
+                'объявление</a>' % html.escape(url, quote=True)) \
+            if url.startswith(("http://", "https://")) else ""
+        try:
+            area = fmt_area(float(item.get("area")))
+        except (TypeError, ValueError):
+            area = DASH
+        price = item.get("price")
+        price = (fmt_price(price) if isinstance(price, (int, float))
+                 and not isinstance(price, bool) else DASH)
+        title = str(item.get("title") or "").strip()
+        out.append("<li>[%s] %s · %s · %s%s%s</li>" % (
+            html.escape(str(item.get("city") or DASH)),
+            html.escape(str(item.get("rooms") or DASH)) + "-комн.",
+            area, price,
+            " · " + html.escape(title[:160]) if title else "", link))
+    out.append("</ul>")
+    return "".join(out)
+
+
+def _fill(template, values):
+    """@NAME@ в шаблоне -> значение. Один проход: подставленный текст (тревога,
+    ошибка) сам по себе подставку не вызывает."""
+    return re.sub(r"@([A-Z_]+)@",
+                  lambda match: str(values.get(match.group(1), match.group(0))),
+                  template)
+
+
+def render_status(picture):
+    state = (picture.get("runner") or {}).get("state") or "unknown"
+    alert_total, alerts_html = _alerts_html(picture)
+    return _fill(STATUS_PAGE, {
+        "STYLE": STATUS_STYLE,
+        "GENERATED": runlog.fmt_msk(runlog.parse_time(picture["generated_at"])),
+        "STATE_CLASS": STATE_CLASS.get(state, "bad"),
+        "STATE_TEXT": html.escape(
+            str((picture.get("runner") or {}).get("text") or "—")),
+        "CARDS": _cards_html(picture),
+        "SHOWN": len(picture["runs"]),
+        "RUNS": _runs_html(picture["runs"]),
+        "ALERT_TOTALS": html.escape(alert_total),
+        "ALERTS": alerts_html,
+        "DIGEST": _digest_html(picture.get("digest")),
+    })
+
+
+def render_status_login(message=""):
+    block = ""
+    if message:
+        block = '<p class="verdict worse">%s</p>' % html.escape(message)
+    return _fill(STATUS_LOGIN, {"STYLE": STATUS_STYLE, "MESSAGE": block})
 
 
 # --- HTTP -------------------------------------------------------------------
@@ -504,13 +897,18 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("[web] %s - %s\n" % (self.address_string(), fmt % args))
 
-    def _send(self, status, body, content_type, cookie=None):
+    def _send(self, status, body, content_type, cookie=None, location=None,
+              no_store=False):
         payload = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type + "; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         if cookie:
             self.send_header("Set-Cookie", cookie)
+            self.send_header("Cache-Control", "no-store")
+        if location:
+            self.send_header("Location", location)
+        if no_store:
             self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(payload)
@@ -536,6 +934,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.headers.get("Cookie"))
                 self._send(status, json.dumps(body, ensure_ascii=False),
                            "application/json")
+            elif parsed.path == "/status":
+                self._status_page(params)
+            elif parsed.path == "/api/status":
+                self._api_status()
+            elif parsed.path == "/digest":
+                # сводка собственников показывается в журнале прогонов
+                self._send(303, "сводка — на странице журнала прогонов",
+                           "text/plain", location="/status#digest")
             elif parsed.path in ("/", "/index.html"):
                 self._send(200, render_page(self.db_path, params), "text/html")
             else:
@@ -545,6 +951,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/status":
+            try:
+                self._status_login()
+            except Exception as error:  # noqa: BLE001 - отдаём ошибку, а не молчим
+                self._send(500, "ошибка: %s" % error, "text/plain")
+            return
         if not parsed.path.startswith("/api/app/"):
             self._send(404, "не найдено", "text/plain")
             return
@@ -600,6 +1012,61 @@ class Handler(BaseHTTPRequestHandler):
                         rooms=rooms, sort=params.get("sort") or "price_asc",
                         limit=limit)
         self._send(200, json.dumps(result, ensure_ascii=False), "application/json")
+
+    # --- журнал прогонов (/status) -------------------------------------------
+    # Полная страница — только по коду доступа (тот же, что в Mini App): на ней
+    # тексты ошибок и сводка собственников. Открытый /api/status — числа.
+
+    def _client_ip(self):
+        # за nginx все клиенты видны как 127.0.0.1 — верим адресу, который
+        # передал nginx (X-Real-IP); счётчик неверных кодов — на адрес
+        return self.headers.get("X-Real-IP") or self.client_address[0]
+
+    def _read_payload(self):
+        """Тело запроса -> (словарь, пришло ли JSON). Форма или JSON."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if 0 < length <= 4096 else b""
+            text = raw.decode("utf-8")
+            if "json" in (self.headers.get("Content-Type") or "").lower():
+                loaded = json.loads(text or "{}")
+                return (loaded if isinstance(loaded, dict) else {}), True
+            return {k: v[0] for k, v in parse_qs(text).items()}, False
+        except (ValueError, UnicodeDecodeError):
+            return {}, False
+
+    def _status_page(self, params):
+        if self.app.session_from_cookie(self.headers.get("Cookie")) is None:
+            self._send(401, render_status_login(), "text/html", no_store=True)
+            return
+        try:
+            limit = max(10, min(200, int(params.get("limit") or 60)))
+        except ValueError:
+            limit = 60
+        self._send(200, render_status(status_view(self.db_path, limit=limit)),
+                   "text/html", no_store=True)
+
+    def _api_status(self):
+        picture = status_view(self.db_path, limit=1)
+        self._send(200, json.dumps(public_status(picture),
+                                   ensure_ascii=False),
+                   "application/json", no_store=True)
+
+    def _status_login(self):
+        """Вход на /status по коду доступа: форма (code=…) или JSON."""
+        payload, as_json = self._read_payload()
+        status, body, cookie = self.app.login(
+            {"code": str(payload.get("code") or "")}, self._client_ip())
+        if as_json:
+            self._send(status, json.dumps(body, ensure_ascii=False),
+                       "application/json", cookie=cookie, no_store=True)
+        elif status == 200:
+            self._send(303, "вход выполнен", "text/plain", cookie=cookie,
+                       location="/status")
+        else:
+            self._send(status, render_status_login(
+                str(body.get("error") or "вход не выполнен")),
+                "text/html", no_store=True)
 
 
 def main(argv=None):

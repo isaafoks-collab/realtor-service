@@ -32,6 +32,7 @@ import yaml
 import db_schema
 import jsonstore
 import metrics
+import runlog
 from owner_classifier import OWNER_SQL
 from redact import redact
 
@@ -47,12 +48,19 @@ DB_PATH = "listings.db"
 REGULAR_GAP = 150.0
 YANDEX_BLOCK_MINUTES = 15
 
+# Журнал прогона на сайте (runlog.Cycle), пока идёт настоящий прогон; иначе
+# None, и log() пишет только в журнал сервера.
+_NOTE_SINK = None
+
 
 def log(msg):
     # секреты из текста ошибки в журнал не попадают (redact): git печатает
     # адрес удалённого репозитория с токеном
-    print("[%s] %s" % (datetime.now(MSK).strftime("%d.%m %H:%M:%S"),
-                       redact(msg)), flush=True)
+    text = redact(msg)
+    if _NOTE_SINK is not None:
+        _NOTE_SINK.note(text)
+    print("[%s] %s" % (datetime.now(MSK).strftime("%d.%m %H:%M:%S"), text),
+          flush=True)
 
 
 def load_config(path=CONFIG_PATH):
@@ -302,8 +310,8 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None):
     stats_total = dict(state.get("yandex_stats") or {})
     targets = yandex_targets(cities, stamps, clock(), yandex_interval, limits, block_until)
     ran = bool(targets)
+    stats = {}
     if targets:
-        stats = {}
         parser_yandex.collect_cities(targets, data, log=log, stats=stats)
         for city in targets:
             stamps[city] = clock()
@@ -316,12 +324,30 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None):
             block_until = clock() + minutes * 60
             log("[ЯНДЕКС] капча на всех запросах (%d) — пауза %d минут" % (
                 stats["blocked"], int(minutes)))
+    if _NOTE_SINK is not None:
+        # счётчики сбора — в журнал прогона на сайте (runlog)
+        _NOTE_SINK.report.update(
+            cian_waiting=waiting,
+            yandex={"cities": len(targets),
+                    "pages": int(stats.get("pages") or 0),
+                    "blocked": int(stats.get("blocked") or 0)})
     return done, {"cian_regular_last": last_regular, "yandex": stamps,
                   "yandex_block_until": block_until, "yandex_stats": stats_total}, ran
 
 
+def _beat(**kwargs):
+    """«Пульс» конвейера для сайта (runlog.beat): pid, старт, идёт ли прогон.
+    Ошибка записи — не повод ронять цикл."""
+    try:
+        runlog.beat(**kwargs)
+    except Exception as e:  # noqa: BLE001 - журнал сайта второстепенен
+        log("[ОШИБКА] пульс конвейера не записался: %s: %s"
+            % (type(e).__name__, e))
+
+
 def run_cycle(cfg, root):
-    """Один проход: сбор по расписанию → JSON → конвертация → очередь."""
+    """Один проход: сбор по расписанию → JSON → конвертация → очередь.
+    Каждый настоящий проход — строка в журнале прогонов на сайте (runlog)."""
     data_path = os.path.join(root, "data", "listings.json")
     data = {"listings": {}, "owners": []}
     if os.path.exists(data_path):
@@ -345,27 +371,52 @@ def run_cycle(cfg, root):
             return False
         log("[ДЕНЬ] на ход: %s" % ", ".join(cities))
 
-    collected, extra, yandex_ran = collect(cities, data, root, seen, cfg, plan)
-    if not collected and not yandex_ran:
-        return False
-    os.makedirs(os.path.dirname(data_path), exist_ok=True)
-    jsonstore.dump_atomic(data_path, {"listings": data["listings"],
-                                      "owners": data["owners"]})
-    # Конвертер читает буфер с диска — копия цикла ему уже не нужна. На VPS
-    # (890 МБ) две копии буфера не помещались в память: сайт замирал до
-    # минуты на пересчёте вердиктов (10–16.12.2026).
-    data = seen = None
-    gc.collect()
-    if run_convert(root):
-        queue_new_owners(DB_PATH, since_iso=start_iso, period_kind=plan["kind"])
+    # Журнал прогона на сайте: замечания из log() и счётчики сбора копятся в
+    # runlog.Cycle, в конце — запись в журнал и «пульс» (прогон закончен).
+    global _NOTE_SINK
+    journal = runlog.Cycle(plan["kind"], cities, len(data["listings"]), root)
+    collected, extra, yandex_ran = [], {}, False
+    _NOTE_SINK = journal
+    try:
+        _beat(cycle=journal.record["at"], cities=cities, root=root)
+        collected, extra, yandex_ran = collect(cities, data, root, seen, cfg,
+                                               plan)
+        journal.record["after"] = len(data["listings"])
+        if not collected and not yandex_ran:
+            return False
+        os.makedirs(os.path.dirname(data_path), exist_ok=True)
+        jsonstore.dump_atomic(data_path, {"listings": data["listings"],
+                                          "owners": data["owners"]})
+        # Конвертер читает буфер с диска — копия цикла ему уже не нужна. На VPS
+        # (890 МБ) две копии буфера не помещались в память: сайт замирал до
+        # минуты на пересчёте вердиктов (10–16.12.2026).
+        data = seen = None
+        gc.collect()
+        if run_convert(root):
+            journal.record["convert"] = "ok"
+            rows = queue_new_owners(DB_PATH, since_iso=start_iso,
+                                    period_kind=plan["kind"])
+            journal.record["queued"] = len(rows) if rows is not None else 0
+        else:
+            journal.record["convert"] = "fail"
 
-    now_ts = datetime.now(timezone.utc).timestamp()
-    new_last = dict(runner_get_last(root))
-    for c in collected:
-        new_last[c] = now_ts
-    new_last.update(extra)
-    runner_set_last(root, new_last)
-    return True
+        now_ts = datetime.now(timezone.utc).timestamp()
+        new_last = dict(runner_get_last(root))
+        for c in collected:
+            new_last[c] = now_ts
+        new_last.update(extra)
+        runner_set_last(root, new_last)
+        return True
+    except BaseException as error:
+        journal.fail("%s: %s" % (type(error).__name__, error))
+        raise
+    finally:
+        _NOTE_SINK = None
+        journal.record["collected"] = list(collected)
+        if journal.close() is None:
+            log("[ОШИБКА] журнал прогонов на сайте не записался: %s"
+                % journal.error)
+        _beat(root=root)
 
 
 _STATE_CACHE = {}
@@ -407,11 +458,24 @@ def summary_metrics():
         log("[ОШИБКА] метрики: %s: %s" % (type(e).__name__, e))
 
 
+def started(root):
+    """Строка «конвейер запущен» в журнал прогонов на сайте — по ней видно
+    каждый перезапуск конвейера."""
+    try:
+        runlog.add({"kind": "start", "text": "конвейер запущен"},
+                   runlog.paths(root)[0])
+    except Exception as e:  # noqa: BLE001 - журнал сайта второстепенен
+        log("[ОШИБКА] журнал прогонов на сайте не записался: %s: %s"
+            % (type(e).__name__, e))
+
+
 def main():
     cfg = load_config()
     log("Runner стартует; конфиг: %s" % CONFIG_PATH)
     tick = int(cfg.get("tick_seconds", 30))
+    started(ROOT)
     while True:
+        _beat(root=ROOT)
         try:
             run_cycle(cfg, ROOT)
         except Exception as e:  # H2: любое падение — с контекстом в лог

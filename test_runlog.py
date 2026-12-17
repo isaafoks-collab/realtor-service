@@ -522,9 +522,11 @@ class StatusPageCase(unittest.TestCase):
         db_schema.ensure(conn)
         conn.execute(
             "INSERT INTO listings (url, city, price, rooms, total_area, address, "
-            "phone, source, verdict, verdict_rules) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "phone, source, verdict, verdict_rules, detected_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (URL, "Одинцово", 8_500_000, "2", 54.0, "ул. Молодежная, 12",
-             "+7 (916) 123-45-67", "cian", 1, "is_by_homeowner_true"))
+             "+7 (916) 123-45-67", "cian", 1, "is_by_homeowner_true",
+             datetime.datetime.now(datetime.timezone.utc).isoformat()))
         conn.commit()
         conn.close()
 

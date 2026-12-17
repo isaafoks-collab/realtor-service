@@ -253,6 +253,10 @@ class TestSearch(unittest.TestCase):
             "newbuilding_status, deal_flags) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
         conn.execute("UPDATE listings SET verdict=1")
+        # страница по умолчанию показывает свежее (48 часов): даты обнаружения
+        # у лотов fixture нет — ставим «сейчас», как делает конвейер
+        conn.execute("UPDATE listings SET detected_at=?",
+                     (datetime.datetime.now(datetime.timezone.utc).isoformat(),))
         conn.execute(
             "INSERT INTO listings (url, city, price, rooms, verdict) "
             "VALUES (?,?,?,?,?)",
@@ -356,9 +360,10 @@ class TestHttp(unittest.TestCase):
         conn = make_db(cls.db)
         conn.execute(
             "INSERT INTO listings (url, city, price, rooms, total_area, "
-            "source, verdict) "
-            "VALUES (?,?,?,?,?,?,?)",
-            ("https://example/1/", "Одинцово", 5000000, "2", 60.0, "cian", 1))
+            "source, verdict, detected_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("https://example/1/", "Одинцово", 5000000, "2", 60.0, "cian", 1,
+             datetime.datetime.now(datetime.timezone.utc).isoformat()))
         conn.commit()
         conn.close()
         webapp.Handler.db_path = cls.db

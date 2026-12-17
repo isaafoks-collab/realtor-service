@@ -12,6 +12,8 @@
 - Никакой рекламы, аналитики, cookie-баннеров, форм подписки
 - Работает в стандартном браузере Android и на слабом интернете
 - Светлая тема по умолчанию (лучше для пожилого пользователя) + кнопка тёмной
+- С 17.12.2026 — только лоты, обнаруженные за последние FRESH_HOURS часов;
+  пусто — заглушка, связанная с фильтром (за какой срок пусто и где все)
 """
 import argparse
 import datetime
@@ -20,6 +22,8 @@ import io
 import os
 import sqlite3
 import sys
+
+import metrics
 
 if sys.stdout and hasattr(sys.stdout, "buffer"):
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
@@ -78,6 +82,8 @@ PAGE = """<!doctype html>
     background: var(--accent); border-radius: 8px; text-decoration: none;
   }}
   .card a.btn:active {{ opacity: 0.8; }}
+  .card.empty p {{ margin: .4rem 0; }}
+  .card.empty a {{ color: var(--accent); }}
   .theme-toggle {{
     position: fixed; top: 1rem; right: 1rem; padding: 0.5rem 1rem;
     font-size: 0.9rem; background: var(--card-bg); color: var(--text);
@@ -90,7 +96,7 @@ PAGE = """<!doctype html>
 <body>
 <button class="theme-toggle" onclick="toggleTheme()">🌙 / ☀️</button>
 <h1>Свежие лоты</h1>
-<div class="updated">Обновлено: {date_str}</div>
+<div class="updated">Обновлено: {date_str} · лоты, обнаруженные за последние {fresh_hours} часов</div>
 
 <div class="section owners">
 <h2>🏠 Собственники напрямую</h2>
@@ -188,24 +194,55 @@ def make_card(row):
 SELECT_CARD = (
     "SELECT url, city, title, price, rooms, area, author_type, is_owner, "
     "price_dropped, floor, floors_total, source, detected_at, photo_url "
-    "FROM listings WHERE %s AND price IS NOT NULL "
+    "FROM listings WHERE %s AND price IS NOT NULL AND detected_at >= ? "
     "ORDER BY detected_at DESC LIMIT ?")
 
 # Готовые тексты запросов по каждому условию выдачи: условие выбрать
 # параметром нельзя, поэтому в execute() попадает строка из этого словаря,
-# а лимит передаётся параметром.
+# а граница свежести и лимит передаются параметрами.
 _CARD_SQL = {clause: SELECT_CARD % clause
              for clause in ("verdict = 1", "verdict = 2")}
 
+SELECT_LAST = (
+    "SELECT MAX(detected_at) FROM listings "
+    "WHERE verdict = 1 AND price IS NOT NULL")
 
-def select_rows(conn, clause, limit=20):
+# С 17.12.2026 витрина показывает только свежее: лот обнаружен не раньше чем
+# FRESH_HOURS часов назад. До этого в «Свежие лоты» попадали и месячной
+# давности (аудит 16.12: из 2324 собственников за 48 часов — 38).
+FRESH_HOURS = 48
+SITE = "https://techspendaudit.com"
+
+
+def fresh_cutoff(hours=None, now=None):
+    """Момент (ISO UTC), с которого витрина показывает лоты."""
+    hours = FRESH_HOURS if hours is None else hours
+    moment = datetime.datetime.now(datetime.timezone.utc) if now is None else now
+    return (moment - datetime.timedelta(hours=hours)).isoformat()
+
+
+def fresh_only(rows, cutoff):
+    """Страховка к условию в SQL: строка с непривычным форматом даты не
+    должна проскочить в витрину — сравниваем по-настоящему, временем."""
+    limit = metrics.to_utc(cutoff)
+    if limit is None:
+        return list(rows)
+    return [row for row in rows
+            if (moment := metrics.to_utc(row[12])) is not None
+            and moment >= limit]
+
+
+def select_rows(conn, clause, limit=20, cutoff=None):
     if clause not in _CARD_SQL:
         raise ValueError("неизвестное условие выдачи: %r" % (clause,))
-    return conn.execute(_CARD_SQL[clause], (int(limit),)).fetchall()
+    return conn.execute(_CARD_SQL[clause],
+                        (cutoff or fresh_cutoff(), int(limit))).fetchall()
 
 
-def pick_lots(conn):
-    """(собственники, агенты) для витрины — по вердикту, не по is_owner.
+def pick_lots(conn, cutoff=None):
+    """(собственники, агенты) для витрины — по вердикту, не по is_owner, и
+    только обнаруженные не раньше cutoff (по умолчанию — последние
+    FRESH_HOURS часов).
 
     Базы без колонки verdict — собственников показать нельзя (fail closed):
     по is_owner в «собственники» попадали агенты (Фаза 3).
@@ -214,7 +251,31 @@ def pick_lots(conn):
     if "verdict" not in cols:
         print("[ВИТРИНА] ВНИМАНИЕ: в базе нет колонки verdict — блоки пусты")
         return [], []
-    return select_rows(conn, "verdict = 1"), select_rows(conn, "verdict = 2")
+    cutoff = cutoff or fresh_cutoff()
+    return (fresh_only(select_rows(conn, "verdict = 1", cutoff=cutoff), cutoff),
+            fresh_only(select_rows(conn, "verdict = 2", cutoff=cutoff), cutoff))
+
+
+def _when(iso):
+    """«16.12 23:40 МСК» по ISO-строке или пусто."""
+    moment = metrics.to_utc(iso)
+    if moment is None:
+        return ""
+    msk = datetime.timezone(datetime.timedelta(hours=3))
+    return moment.astimezone(msk).strftime("%d.%m %H:%M") + " МСК"
+
+
+def empty_block(what, last_detected=None):
+    """Заглушка пустого блока — связана с фильтром свежести: говорит, за какой
+    срок пусто, когда обнаружен последний собственник и где посмотреть всех."""
+    text = "<p>За последние %d часов новых %s нет." % (FRESH_HOURS, what)
+    if last_detected:
+        text += " Последний собственник обнаружен: %s." % _when(last_detected)
+    text += "</p>"
+    if what == "собственников":
+        text += ('<p>Все собственники за всё время — '
+                 '<a href="%s/?fresh=all">на сайте</a>.</p>' % SITE)
+    return '<div class="card empty">%s</div>' % text
 
 
 def main(argv=None):
@@ -227,14 +288,19 @@ def main(argv=None):
     try:
         # Собственники (verdict=1) и агенты (verdict=2) — первые 20 каждого
         owner_rows, agent_rows = pick_lots(conn)
-        
+
         total = conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0]
         max_detected = conn.execute("SELECT MAX(detected_at) FROM listings").fetchone()[0]
+        # для заглушки: когда обнаружен последний собственник (любой давности)
+        last_detected = conn.execute(SELECT_LAST).fetchone()[0]
     finally:
         conn.close()
 
-    owner_html = "\n".join(make_card(r) for r in owner_rows) or "<p>Пока нет данных</p>"
-    agent_html = "\n".join(make_card(r) for r in agent_rows) or "<p>Пока нет данных</p>"
+    # Пусто — заглушка, связанная с фильтром: за какой срок пусто и что делать
+    owner_html = "\n".join(make_card(r) for r in owner_rows) or \
+        empty_block("собственников", last_detected)
+    agent_html = "\n".join(make_card(r) for r in agent_rows) or \
+        empty_block("лотов через агентов")
 
     # Дата обновления
     date_str = "—"
@@ -250,12 +316,14 @@ def main(argv=None):
         except ValueError:
             date_str = max_detected[:16]
 
-    html = PAGE.format(date_str=date_str, owner_rows=owner_html, agent_rows=agent_html)
+    html = PAGE.format(date_str=date_str, owner_rows=owner_html,
+                       agent_rows=agent_html, fresh_hours=FRESH_HOURS)
     with io.open(args.out, "w", encoding="utf-8") as f:
         f.write(html)
     
-    print("[ВИТРИНА] index.html сгенерирован: собственников=%d, агентов=%d, всего в базе=%d"
-          % (len(owner_rows), len(agent_rows), total))
+    print("[ВИТРИНА] index.html сгенерирован: собственников=%d, агентов=%d "
+          "за последние %d ч, всего в базе=%d"
+          % (len(owner_rows), len(agent_rows), FRESH_HOURS, total))
     return 0
 
 if __name__ == "__main__":

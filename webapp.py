@@ -7,8 +7,11 @@
 
 API:
     GET /api/search?city=<город>&rooms=<n|studio>&sort=price_asc|price_desc&limit=10..50
+        &fresh=<часы|all> — окно свежести; без параметра — вся база
     GET /api/status — состояние конвейера и последнего прогона (открыто, числа)
     GET /status — журнал прогонов парсера, тревоги, сводка (по коду доступа)
+Страница / по умолчанию показывает собственников за последние 48 часов
+(выбор «Свежесть»: 48 часов · 7 суток · 30 суток · всё время).
 
 Правило: чего нет в базе — прочерк «—» на странице. Динамика цены
 считается только по реальным точкам price_history; из одной точки
@@ -22,8 +25,9 @@ import re
 import sqlite3
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
@@ -37,6 +41,16 @@ from owner_classifier import OWNER_SQL
 
 DEFAULT_DB = os.environ.get("LISTINGS_DB", os.path.join(ROOT, "listings.db"))
 DASH = "—"
+# С 17.12.2026 страница по умолчанию показывает собственников, обнаруженных
+# за последние DEFAULT_FRESH_H часов (аудит 16.12: из 2324 собственников
+# свежих за 48 часов — 38, остальные — недельной и месячной давности).
+# «За всё время» — выбором в форме или параметром fresh=all. /api/search без
+# параметра fresh работает как раньше, без окна.
+DEFAULT_FRESH_H = 48
+MAX_FRESH_H = 24 * 365
+FRESH_OPTIONS = ((48, "за 48 часов"), (24 * 7, "за 7 суток"),
+                 (24 * 30, "за 30 суток"), (0, "за всё время"))
+MSK = timezone(timedelta(hours=3))
 
 SELECT_FIELDS = """
     url, city, price, rooms,
@@ -108,7 +122,26 @@ def balcony_label(balconies, loggias):
 
 # --- Поиск ------------------------------------------------------------------
 
-def _filters(city, rooms, also_urls=None):
+def fresh_cutoff(hours, now=None):
+    """Граница окна свежести (ISO UTC): старше неё лот в выдачу не попадает."""
+    moment = datetime.now(timezone.utc) if now is None else \
+        datetime.fromtimestamp(now, timezone.utc)
+    return (moment - timedelta(hours=hours)).isoformat()
+
+
+def fresh_hours_of(value):
+    """Параметр fresh страницы: часы (число), «all» — без окна; пусто и
+    мусор — окно по умолчанию."""
+    if value in (None, ""):
+        return DEFAULT_FRESH_H
+    if value == "all":
+        return 0
+    if str(value).isdigit() and 1 <= int(value) <= MAX_FRESH_H:
+        return int(value)
+    return DEFAULT_FRESH_H
+
+
+def _filters(city, rooms, also_urls=None, fresh_hours=None, now=None):
     # В поиск попадают только подтверждённые собственники (verdict=1).
     # Агенты (2) и «не знаем» (-1) остаются в базе, но не в выдаче. Исключение
     # — только для Mini App: «не знаем» с заявкой собственника на связи
@@ -129,6 +162,10 @@ def _filters(city, rooms, also_urls=None):
     elif rooms:
         where.append("rooms = ?")
         params.append(str(rooms))
+    if fresh_hours:
+        # окно свежести: обнаружен не раньше границы; даты в базе — ISO UTC
+        where.append("detected_at >= ?")
+        params.append(fresh_cutoff(fresh_hours, now))
     return " AND ".join(where), params
 
 
@@ -152,19 +189,23 @@ def price_change(points):
 
 
 def search(db_path, city=None, rooms=None, sort="price_asc", limit=20,
-           only_urls=None, first_urls=None, also_urls=None):
+           only_urls=None, first_urls=None, also_urls=None, fresh_hours=None,
+           now=None):
     """only_urls — отдавать только эти лоты (пустой список — ничего);
     first_urls — эти лоты первыми при любой сортировке; also_urls — показать
     и эти лоты «не знаем». Всё это нужно только Mini App (контакт
-    собственника); открытые / и /api/search параметров не задают."""
+    собственника); открытые / и /api/search параметров не задают.
+    fresh_hours — окно свежести: только лоты, обнаруженные не раньше
+    fresh_cutoff(fresh_hours); None — без окна (Mini App так и работает)."""
     limit = max(1, min(50, int(limit or 20)))
     order = "price IS NULL, price DESC" if sort == "price_desc" \
         else "price IS NULL, price ASC"
-    where, params = _filters(city, rooms, also_urls)
+    where, params = _filters(city, rooms, also_urls, fresh_hours, now)
     if only_urls is not None:
         if not only_urls:
             return {"total": 0, "count": 0, "limit": limit, "city": city,
-                    "rooms": rooms, "sort": sort, "items": []}
+                    "rooms": rooms, "sort": sort, "items": [],
+                    "fresh_hours": fresh_hours or None}
         where += " AND url IN (%s)" % ",".join("?" * len(only_urls))
         params = params + list(only_urls)
     order_params = []
@@ -233,7 +274,8 @@ def search(db_path, city=None, rooms=None, sort="price_asc", limit=20,
             "price_change": price_change(points),
         })
     return {"total": total, "count": len(items), "limit": limit,
-            "city": city, "rooms": rooms, "sort": sort, "items": items}
+            "city": city, "rooms": rooms, "sort": sort, "items": items,
+            "fresh_hours": fresh_hours or None}
 
 
 def cities(db_path):
@@ -345,6 +387,7 @@ PAGE = """<!doctype html>
   .dynamics.neutral {{ color: var(--muted); font-weight: 400; }}
   .indicator {{ font-size: .9rem; color: var(--muted); margin: -.7rem 0 1rem; }}
   .indicator.warn {{ color: var(--warn-text); font-weight: 600; }}
+  .card.empty p {{ margin: .35rem 0; }}
   a {{ color: var(--accent); }}
 </style>
 </head>
@@ -362,6 +405,11 @@ PAGE = """<!doctype html>
       <option value="">Любая</option>
       <option value="studio"{studio_selected}>Студия</option>
       {room_options}
+    </select>
+  </label>
+  <label>Свежесть
+    <select name="fresh">
+      {fresh_options}
     </select>
   </label>
   <label>Сортировка по цене
@@ -412,6 +460,102 @@ def _options(values, selected, empty_label=None):
     return "\n      ".join(out)
 
 
+def _fresh_options(selected):
+    out = []
+    for hours, label in FRESH_OPTIONS:
+        value = str(hours) if hours else "all"
+        mark = " selected" if hours == selected else ""
+        out.append('<option value="%s"%s>%s</option>' % (value, mark, label))
+    return "\n      ".join(out)
+
+
+def _span(hours):
+    return {24: "сутки", 168: "7 суток", 336: "14 суток",
+            720: "30 суток"}.get(hours, "%d часов" % hours)
+
+
+def _msk(iso):
+    try:
+        moment = datetime.fromisoformat(str(iso))
+    except (TypeError, ValueError):
+        return ""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(MSK).strftime("%d.%m %H:%M") + " МСК"
+
+
+def _ago(iso, now=None):
+    """«только что» / «3 ч назад» / «5 суток назад»; пусто — даты нет."""
+    try:
+        moment = datetime.fromisoformat(str(iso))
+    except (TypeError, ValueError):
+        return ""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    current = datetime.now(timezone.utc) if now is None else \
+        datetime.fromtimestamp(now, timezone.utc)
+    hours = max(0.0, (current - moment.astimezone(timezone.utc)
+                      ).total_seconds() / 3600.0)
+    if hours < 1:
+        return "только что"
+    if hours < 48:
+        return "%d ч назад" % round(hours)
+    return "%d суток назад" % round(hours / 24)
+
+
+def newest_detected(db_path, city=None, rooms=None):
+    """Когда обнаружен самый новый собственник (ISO): без окна свежести,
+    с теми же городом и комнатностью. None — таких лотов нет."""
+    where, params = _filters(city, rooms)
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute(
+            "SELECT MAX(detected_at) FROM listings WHERE " + where,
+            params).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _wider_links(city, rooms, sort, limit, fresh):
+    """Ссылки на более широкие окна свежести (или всё время) с теми же
+    фильтрами."""
+    query = {}
+    for key, value in (("city", city), ("rooms", rooms), ("sort", sort),
+                       ("limit", limit)):
+        if value not in (None, ""):
+            query[key] = value
+    out = []
+    for hours, label in FRESH_OPTIONS:
+        if hours and hours <= fresh:
+            continue
+        query["fresh"] = hours if hours else "all"
+        out.append('<a href="/?%s">%s</a>' % (urlencode(query), label))
+    return " · ".join(out)
+
+
+def empty_state(db_path, city, rooms, sort, limit, fresh, now=None):
+    """Заглушка пустой выдачи — связана с фильтром свежести (17.12.2026):
+    за какой срок пусто, когда обнаружен последний собственник и как
+    расширить окно. Без окна (за всё время) — как раньше."""
+    if not fresh:
+        return "<p class=\"muted\">Ничего не найдено. Измените фильтры.</p>"
+    title = "За последние %s новых собственников%s нет." % (
+        _span(fresh), " в городе %s" % city if city else "")
+    try:
+        last = newest_detected(db_path, city, rooms)
+    except Exception:  # noqa: BLE001 - заглушка и с занятой базой откроется
+        last = None
+    if last:
+        tail = "Последний собственник обнаружен: %s (%s)." % (
+            _msk(last), _ago(last, now))
+    else:
+        tail = "По этим условиям в базе нет ни одного собственника."
+    return ('<div class="card empty"><p><b>%s</b></p><p class="muted">%s</p>'
+            '<p>Показать: %s</p></div>'
+            % (html.escape(title), html.escape(tail),
+               _wider_links(city, rooms, sort, limit, fresh)))
+
+
 def render_page(db_path, params):
     city = params.get("city") or None
     rooms = params.get("rooms") or None
@@ -422,8 +566,10 @@ def render_page(db_path, params):
     except (TypeError, ValueError):
         limit = 20
     limit = max(10, min(50, limit))
+    fresh = fresh_hours_of(params.get("fresh"))
 
-    result = search(db_path, city=city, rooms=rooms, sort=sort, limit=limit)
+    result = search(db_path, city=city, rooms=rooms, sort=sort, limit=limit,
+                    fresh_hours=fresh)
     cards = []
     for item in result["items"]:
         change = item["price_change"]
@@ -488,13 +634,25 @@ def render_page(db_path, params):
             dynamics=dynamics,
         ))
 
-    summary = "Найдено: %d. Показано: %d." % (result["total"], result["count"])
-    if not result["items"]:
+    if result["items"]:
+        summary = "Найдено: %d. Показано: %d." % (result["total"],
+                                                  result["count"])
+        if fresh:
+            summary += " Свежесть: за последние %s." % _span(fresh)
+    elif fresh:
+        # пусто в окне свежести — подробности говорит заглушка под фильтрами
+        summary = "Найдено: 0 (за последние %s)." % _span(fresh)
+    else:
         summary = "Ничего не найдено. Измените фильтры."
+    if cards:
+        body = "\n".join(cards)
+    else:
+        body = empty_state(db_path, city, rooms, sort, limit, fresh)
 
     return PAGE.format(
         city_options=_options(cities(db_path), city, "Все города"),
         room_options=_options(room_options(db_path), rooms),
+        fresh_options=_fresh_options(fresh),
         studio_selected=" selected" if rooms == "studio" else "",
         asc_selected=" selected" if sort != "price_desc" else "",
         desc_selected=" selected" if sort == "price_desc" else "",
@@ -502,7 +660,7 @@ def render_page(db_path, params):
             '<option value="%d"%s>%d</option>' %
             (n, " selected" if n == limit else "", n) for n in (10, 20, 30, 50)),
         summary=summary,
-        cards="\n".join(cards) if cards else "<p class=\"muted\">Пусто.</p>",
+        cards=body,
         indicator=alert_indicator(),
     )
 
@@ -1008,9 +1166,19 @@ class Handler(BaseHTTPRequestHandler):
             limit = int(params.get("limit") or 20)
         except ValueError:
             limit = 20
+        # fresh — окно свежести в часах; all или без параметра — без окна
+        fresh = str(params.get("fresh") or "")
+        fresh_hours = None
+        if fresh and fresh != "all":
+            if not fresh.isdigit() or not 1 <= int(fresh) <= MAX_FRESH_H:
+                self._send(400, json.dumps(
+                    {"error": "fresh: ожидается число часов или all"},
+                    ensure_ascii=False), "application/json")
+                return
+            fresh_hours = int(fresh)
         result = search(self.db_path, city=params.get("city") or None,
                         rooms=rooms, sort=params.get("sort") or "price_asc",
-                        limit=limit)
+                        limit=limit, fresh_hours=fresh_hours)
         self._send(200, json.dumps(result, ensure_ascii=False), "application/json")
 
     # --- журнал прогонов (/status) -------------------------------------------

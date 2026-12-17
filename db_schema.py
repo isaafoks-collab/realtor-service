@@ -10,7 +10,9 @@
 python db_backup.py listings.db data/listings_backup.sqlite
 На пустом сервере создаёт таблицу listings с полной текущей схемой.
 """
+import json
 import sqlite3
+from datetime import datetime, timezone
 
 LISTINGS_METRICS = ("published_at", "detected_at", "sent_at")
 
@@ -139,6 +141,29 @@ SOURCE_HEALTH_SQL = (
     " last_attempt_at TEXT,"
     " notes TEXT"
     ")"
+)
+
+# Журнал слияний (17.12.2026): какая карточка слита в какой лот, когда и по
+# какому ключу. Пишут sources/dedup.py (сбор источников) и
+# scripts/merge_cian_duplicates.py (схлопывание строк). Отказ по правилу
+# «разные квартиры не склеивать» — тоже строка (reason = refused_apartment):
+# так видно, что правило сработало. Журнал только растёт, ничего не удаляет.
+CLUSTER_MERGES_SQL = (
+    "CREATE TABLE IF NOT EXISTS cluster_merges ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " at TEXT NOT NULL,"
+    " keep_url TEXT NOT NULL,"
+    " gone_url TEXT,"
+    " source TEXT,"
+    " source_id TEXT,"
+    " reason TEXT NOT NULL,"
+    " merge_key TEXT,"
+    " moved TEXT"
+    ")"
+)
+CLUSTER_MERGES_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_cluster_merges_keep "
+    "ON cluster_merges(keep_url)"
 )
 
 # Инциденты источника (F2): лот-агент дошёл до выдачи собственников, мастер
@@ -318,9 +343,40 @@ def ensure(conn):
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_notify_queue_pending "
         "ON notify_queue (url) WHERE delivered_at IS NULL")
+    conn.execute(CLUSTER_MERGES_SQL)
+    conn.execute(CLUSTER_MERGES_INDEX_SQL)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.commit()
     return True
+
+
+def record_merge(conn, keep_url, reason, gone_url=None, source=None,
+                 source_id=None, merge_key=None, moved=None, at=None):
+    """Строка журнала слияний cluster_merges. Не мешает слиянию: таблицы нет
+    (база, которую не прогоняли через ensure) — создаём её и пишем.
+
+    keep_url — лот, в который слита карточка (для отказа — лот-кандидат,
+    который устоял); gone_url — удалённая строка дубля; moved — словарь
+    «таблица: сколько связанных строк перевезли».
+    """
+    stamp = at or datetime.now(timezone.utc).isoformat()
+    payload = (json.dumps(moved, ensure_ascii=False, sort_keys=True)
+               if moved else None)
+    values = (stamp, keep_url, gone_url, source, source_id, reason,
+              merge_key, payload)
+
+    def insert():
+        conn.execute(
+            "INSERT INTO cluster_merges (at, keep_url, gone_url, source, "
+            "source_id, reason, merge_key, moved) VALUES (?,?,?,?,?,?,?,?)",
+            values)
+
+    try:
+        insert()
+    except sqlite3.OperationalError:
+        conn.execute(CLUSTER_MERGES_SQL)
+        conn.execute(CLUSTER_MERGES_INDEX_SQL)
+        insert()
 
 
 def queue_notice(conn, url, category, chat_id, created_at):

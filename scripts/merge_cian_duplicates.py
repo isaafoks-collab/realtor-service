@@ -33,6 +33,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import owner_classifier
+import db_schema
 from contacts import canonical_url
 from enrich import ENRICH_COLUMNS
 from scripts.clean_pollution import has_table, make_backups
@@ -236,13 +237,23 @@ def apply(conn, groups, columns, rules):
         conn.execute(UPDATE_SQL, tuple(
             merged.get(name) for name in UPDATE_ORDER) + (head["url"],))
         gone = [row["url"] for row in extras]
+        extra_urls = set(gone)
         if head["url"] != key:
             conn.execute("UPDATE listings SET url=? WHERE url=?",
                          (key, head["url"]))
             gone.insert(0, head["url"])
             done["renamed"] += 1
         for url in gone:
-            move_linked(conn, key, url, done)
+            if url in extra_urls:
+                # журнал слияний: что переезжает с удаляемого дубля
+                before = dict(done)
+                move_linked(conn, key, url, done)
+                db_schema.record_merge(
+                    conn, key, "cian_id", gone_url=url, merge_key=key,
+                    moved={name: done[name] - before.get(name, 0)
+                           for name in done if done[name] != before.get(name, 0)})
+            else:
+                move_linked(conn, key, url, done)
         for extra in extras:
             done["listings"] += conn.execute(
                 "DELETE FROM listings WHERE url=?", (extra["url"],)).rowcount

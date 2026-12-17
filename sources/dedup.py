@@ -104,6 +104,9 @@ _REGION_PHRASES = (
 _STOP_TOKENS = {"г", "город", "обл", "область", "район", "р-н",
                 "московская", "московский", "регион"}
 
+# Номер квартиры в ключе адреса: normalize_address приводит «кв. 45» к «кв45».
+_APARTMENT_RE = re.compile(r"(?:^|\s)кв(\d+\w*)")
+
 
 def normalize_address(value, city=None):
     """Устойчивый ключ адреса: улица/дом/корпус/квартира без региона.
@@ -144,8 +147,23 @@ def address_key_usable(key):
     return any(token in STREET_TOKENS for token in tokens) or len(tokens) >= 3
 
 
+def apartment_of(addr_norm):
+    """Номер квартиры из ключа адреса ('12 кв45 ленина ул' -> '45') или None."""
+    match = _APARTMENT_RE.search(addr_norm or "")
+    return match.group(1) if match else None
+
+
+def same_apartment(first, second):
+    """False — только когда номер квартиры известен у обоих адресов и разный:
+    разные квартиры одного дома не склеиваются ни по одному ключу."""
+    one, two = apartment_of(first), apartment_of(second)
+    return one is None or two is None or one == two
+
+
 def _compatible(existing, raw, addr_norm):
     """Адресный матч не должен склеивать разные квартиры одного дома."""
+    if not same_apartment(existing.get("address_norm"), addr_norm):
+        return False
     checks = 0
     old_rooms = existing.get("rooms")
     if old_rooms not in (None, "") and raw.rooms:
@@ -266,8 +284,8 @@ def _address_candidates(conn, addr_norm, city):
         city_sql = " AND (city IS NULL OR lower(city)=lower(?))"
         params.append(city)
     rows = [dict(row) for row in conn.execute(
-        "SELECT url AS listing_id, city, rooms, area, price FROM listings "
-        "WHERE address_norm=?" + city_sql, params)]
+        "SELECT url AS listing_id, city, rooms, area, price, address_norm "
+        "FROM listings WHERE address_norm=?" + city_sql, params)]
     params = [addr_norm]
     city_sql_l = ""
     if city:
@@ -283,9 +301,46 @@ def _address_candidates(conn, addr_norm, city):
     return rows
 
 
-def find_match(conn, raw, addr_norm):
-    """(listing_id, reason) или (None, None)."""
+def apartments_known(conn, listing_id):
+    """Номера квартир, которые уже известны о лоте: по адресу его строки и по
+    адресам связанных с ним карточек (listing_sources)."""
+    numbers = set()
+    row = conn.execute("SELECT address_norm FROM listings WHERE url=?",
+                       (listing_id,)).fetchone()
+    if row and row[0]:
+        numbers.add(apartment_of(row[0]))
+    for row in conn.execute(
+            "SELECT rl.address_norm FROM listing_sources ls "
+            "JOIN raw_listings rl ON rl.source=ls.source "
+            " AND rl.source_id=ls.source_id WHERE ls.listing_id=?",
+            (listing_id,)):
+        if row and row[0]:
+            numbers.add(apartment_of(row[0]))
+    numbers.discard(None)
+    return numbers
+
+
+def cadastral_keeps_apartment(conn, listing_id, addr_norm):
+    """Кадастровый номер — самый сильный ключ, но у дома бывает один номер на
+    все квартиры. False — у новой карточки известен номер квартиры, а лоту он
+    известен как другой: склеивать нельзя."""
+    mine = apartment_of(addr_norm)
+    if not mine:
+        return True
+    known = apartments_known(conn, listing_id)
+    return not known or mine in known
+
+
+def find_match(conn, raw, addr_norm, refused=None):
+    """(listing_id, reason) или (None, None). refused — список, куда попадает
+    (лот, кадастровый номер), если кадастровый ключ отвергнут правилом
+    «разные квартиры не склеивать»."""
     cadastral = _cadastral_match(conn, raw.cadastral_number)
+    if (cadastral and not cadastral_keeps_apartment(
+            conn, cadastral, addr_norm)):
+        if refused is not None:
+            refused.append((cadastral, raw.cadastral_number))
+        cadastral = None
     address = None
     if addr_norm and address_key_usable(addr_norm):
         candidates = [item for item in
@@ -558,23 +613,47 @@ def run(conn, raws, city=None, rules=None):
         "backfilled": backfilled,
         "verdicts": Counter({-1: 0, 1: 0, 2: 0}),
         "owners": Counter(),
+        # журнал слияний: новые склейки и отказы «разные квартиры»
+        "merged": Counter(),
+        "refused_apartment": 0,
     }
     for raw in sorted(raws, key=lambda item: SOURCE_PRIORITY.get(
             item.source, 99)):
         addr_norm = upsert_raw(conn, raw)
-        listing_id, reason = find_match(conn, raw, addr_norm)
+        linked_before = _source_match(conn, raw)
+        refused = []
+        listing_id, reason = find_match(conn, raw, addr_norm, refused)
+        # отказ пишем один раз — при первом сборе карточки
+        for candidate, cadastral in (refused if linked_before is None else []):
+            stats["refused_apartment"] += 1
+            db_schema.record_merge(
+                conn, candidate, "refused_apartment", source=raw.source,
+                source_id=raw.source_id, merge_key=cadastral)
         if listing_id:
             merge_listing(conn, listing_id, raw, addr_norm)
             if reason == "source":
                 stats["updated"][raw.source] += 1
             else:
                 stats["dedup"][raw.source] += 1
+            # повторный сбор той же карточки — не слияние: в журнале она уже есть
+            if linked_before != listing_id and reason != "source":
+                stats["merged"][reason] += 1
+                db_schema.record_merge(
+                    conn, listing_id, reason, source=raw.source,
+                    source_id=raw.source_id,
+                    merge_key=(raw.cadastral_number if reason == "cadastral"
+                               else addr_norm))
         else:
             listing_id, created = create_listing(conn, raw, addr_norm)
             if created:
                 stats["new"][raw.source] += 1
             else:
                 stats["updated"][raw.source] += 1
+                if linked_before != listing_id:
+                    stats["merged"]["url"] += 1
+                    db_schema.record_merge(
+                        conn, listing_id, "url", source=raw.source,
+                        source_id=raw.source_id, merge_key=listing_id)
         add_source(conn, listing_id, raw)
         recalc_listing(conn, listing_id, rules, phone_counts, author_stats)
         stats["source_listings"][raw.source].add(listing_id)
@@ -729,6 +808,11 @@ def print_report(stats, health, diagnostics, mode, db_path, city):
     if stats.get("backfilled"):
         print("address_norm заполнен у старых лотов: %d" %
               stats["backfilled"])
+    if stats.get("merged") or stats.get("refused_apartment"):
+        print("журнал слияний cluster_merges: склеек %s; отказов «разные "
+              "квартиры одного дома»: %d" % (
+                  ", ".join("%s %d" % item for item in sorted(stats["merged"].items()))
+                  or "нет", stats["refused_apartment"]))
 
     print("source_health:")
     if not health:

@@ -21,6 +21,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import db_schema
 import json_to_db
 
 
@@ -91,6 +92,39 @@ class MainCase(unittest.TestCase):
                 self.assertEqual(conn.execute(
                     "SELECT COUNT(*), SUM(is_owner) FROM listings").fetchone(),
                     (2, 2))
+            finally:
+                conn.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class SchemaCase(unittest.TestCase):
+    """База (блок «Диск и быстрые победы», 23.12.2026): WAL + synchronous=NORMAL
+    и индекс по published_at ставятся схемой — на каждом соединении писателя."""
+
+    def test_ensure_sets_wal_normal_and_published_index(self):
+        tmp = tempfile.mkdtemp(prefix="j2db_schema_")
+        try:
+            db = os.path.join(tmp, "l.db")
+            conn = sqlite3.connect(db)
+            try:
+                # новое соединение: SQLite по умолчанию synchronous=FULL (2)
+                self.assertEqual(conn.execute("PRAGMA synchronous").fetchone()[0], 2)
+                db_schema.ensure(conn)
+                self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+                self.assertEqual(conn.execute("PRAGMA synchronous").fetchone()[0], 1)
+                indexes = {row[0] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index' "
+                    "AND tbl_name='listings'")}
+                self.assertIn("idx_listings_published_at", indexes)
+                # повтор и второе соединение: идемпотентно, без ошибок
+                db_schema.ensure(conn)
+                other = sqlite3.connect(db)
+                try:
+                    db_schema.ensure(other)
+                    self.assertEqual(other.execute("PRAGMA synchronous").fetchone()[0], 1)
+                finally:
+                    other.close()
             finally:
                 conn.close()
         finally:

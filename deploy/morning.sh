@@ -9,6 +9,17 @@ set -u
 cd /opt/realtor-service
 PY=/opt/realtor-service/venv/bin/python3
 export PYTHONUTF8=1 PYTHONUNBUFFERED=1
+
+# Один утренний прогон в каждый момент (23.12.2026): таймер и ручной запуск
+# не должны работать одновременно — иначе два прогона пишут одну витрину и
+# одну копию базы. Замок на файле; занят — этот запуск молча уходит (не сбой).
+mkdir -p /opt/realtor-service/data
+exec 9>/opt/realtor-service/data/.morning.lock
+if ! flock -n 9; then
+  echo "morning: предыдущий прогон ещё идёт — этот запуск пропущен"
+  exit 0
+fi
+
 # Копии базы: датированные, сжатые; старше BACKUP_KEEP_DAYS дней — удаляются.
 BACKUP_DIR=/opt/realtor-service/backups
 BACKUP_KEEP_DAYS=7
@@ -66,6 +77,10 @@ else
   MORNING_BACKUP="не создалась"
 fi
 find "$BACKUP_DIR" -name 'listings_backup_????-??-??.sqlite*' -mtime +"$BACKUP_KEEP_DAYS" -delete
+
+# Диск: с порога alerts.DISK_THRESHOLD_PCT процентов занятого — предупреждение
+# в ленту тревог сайта (та же проверка, что у конвейера раз в час).
+$PY -c "import alerts; alerts.check_disk()" || true
 
 $PY daily_digest.py
 rc_digest=$?

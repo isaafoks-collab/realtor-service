@@ -83,8 +83,9 @@ jobs:
 
       - name: Копируем код на сервер
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq rsync
+          # rsync в образе ubuntu-latest уже есть; обновлять списки apt ради
+          # него на каждом деплое не нужно (23.12.2026)
+          command -v rsync >/dev/null || sudo apt-get install -y -qq rsync
           # listings.db исключён из передачи и из удаления: база живёт на VPS,
           # из репозитория она не приезжает и не стирается
           # .git НЕ исключаем: runner коммитит базу в репо с VPS,

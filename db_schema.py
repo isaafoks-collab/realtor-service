@@ -165,6 +165,12 @@ CLUSTER_MERGES_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_cluster_merges_keep "
     "ON cluster_merges(keep_url)"
 )
+# Время публикации с площадки (23.12.2026): отбор «опубликовано за сутки»
+# и сортировки по новизне объявления идут по published_at.
+LISTINGS_PUBLISHED_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_listings_published_at "
+    "ON listings(published_at)"
+)
 
 # Инциденты источника (F2): лот-агент дошёл до выдачи собственников, мастер
 # пометил его после звонка (mark_call.py). Счётчики сбора (success/failure)
@@ -346,6 +352,14 @@ def ensure(conn):
     conn.execute(CLUSTER_MERGES_SQL)
     conn.execute(CLUSTER_MERGES_INDEX_SQL)
     conn.execute("PRAGMA journal_mode=WAL")
+    # synchronous=NORMAL (23.12.2026, блок «Диск и быстрые победы»): в WAL
+    # транзакция не ждёт fsync при каждом commit — на медленном диске VPS это
+    # лишние ожидания. Гарантия слабее только при отказе питания или сбое ОС:
+    # теряются последние commit'ы, целостность базы не страдает; данные
+    # пересобираются каждым циклом. Действует на соединение, поэтому стоит
+    # здесь: ensure открывает перед записью каждый писатель.
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute(LISTINGS_PUBLISHED_INDEX_SQL)
     conn.commit()
     return True
 

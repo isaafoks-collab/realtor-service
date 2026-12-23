@@ -96,6 +96,16 @@ class WorkflowCase(unittest.TestCase):
         self.assertNotIn("VPS_PASSWORD", text)
         self.assertNotIn("sshpass", text)
 
+    def test_copy_step_does_not_update_apt(self):
+        # 23.12.2026: rsync в образе ubuntu-latest уже есть — обновлять списки
+        # apt перед копированием на каждом деплое не нужно
+        with open(os.path.join(HERE, ".github", "workflows", "deploy-vps.yml"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertNotIn("apt-get update", text)
+        self.assertIn("command -v rsync >/dev/null || sudo apt-get install",
+                      text)
+
     def test_bootstrap_installs_webapp_and_restarts_services(self):
         # Задача C (02.12.2026): деплой ставит webapp и перезапускает оба
         # сервиса — иначе процесс продолжает выполнять старый код из памяти.
@@ -124,6 +134,57 @@ class WorkflowCase(unittest.TestCase):
             self.assertIn("timeout ", line)
             self.assertIn("_SYSTEMD_UNIT=", line)
             self.assertNotIn(" -u ", line)
+
+    def test_bootstrap_touches_apt_only_on_a_fresh_server(self):
+        # 23.12.2026: apt-get update на каждом деплое не нужен — venv уже стоит;
+        # на новом сервере (venv нет) списки обновляются и ставится python3-venv,
+        # а ошибка больше не глотается («|| true» оставлял сервер без venv)
+        with open(os.path.join(HERE, "deploy", "bootstrap-vps.sh"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        guard = text.index("if [ ! -x venv/bin/python ]; then")
+        update = text.index("apt-get update")
+        install = text.index("apt-get install -y -qq python3-venv")
+        self.assertLess(guard, update)
+        self.assertLess(update, install)
+        self.assertIn("python3-venv\nfi\npython3 -m venv venv", text)
+        self.assertNotIn("|| true\npython3 -m venv", text)
+        self.assertEqual(text.count("apt-get update"), 1)
+
+    def test_bootstrap_installs_server_limits(self):
+        # блок «Диск» (17.12.2026): журнал systemd ≤ 50 МБ, sysctl, logrotate.
+        # Файлы — в репозитории; на сервер ставятся из деплоя, только когда
+        # отличаются от установленных.
+        deploy = os.path.join(HERE, "deploy")
+        with open(os.path.join(deploy, "bootstrap-vps.sh"), encoding="utf-8") \
+                as handle:
+            self.assertIn("bash deploy/limits/install.sh", handle.read())
+        with open(os.path.join(deploy, "limits", "journald-50-size.conf"),
+                  encoding="utf-8") as handle:
+            self.assertIn("SystemMaxUse=50M", handle.read())
+        with open(os.path.join(deploy, "limits", "sysctl-90-realtor.conf"),
+                  encoding="utf-8") as handle:
+            sysctl = handle.read()
+        for line in ("vm.swappiness = 10", "vm.dirty_background_bytes = 8388608",
+                     "vm.dirty_bytes = 33554432"):
+            self.assertIn(line, sysctl)
+        with open(os.path.join(deploy, "limits", "logrotate-realtor-service"),
+                  encoding="utf-8") as handle:
+            rotate = handle.read()
+        for line in ("size 10M", "rotate 3", "compress",
+                     "/opt/realtor-service/*.log"):
+            self.assertIn(line, rotate)
+        with open(os.path.join(deploy, "limits", "install.sh"),
+                  encoding="utf-8") as handle:
+            install = handle.read()
+        # идемпотентность: менять сервер только при отличии файла
+        self.assertIn('sudo cmp -s "$1" "$2"', install)
+        self.assertIn('sudo install -D -m 644 "$1" "$2"', install)
+        self.assertIn("systemctl restart systemd-journald", install)
+        for target in ("/etc/systemd/journald.conf.d/50-size.conf",
+                       "/etc/sysctl.d/90-realtor.conf",
+                       "/etc/logrotate.d/realtor-service"):
+            self.assertIn(target, install)
 
     def test_site_check_replaces_dead_workflows(self):
         # 03.12.2026: daily-parse (ЦИАН с адресов GitHub отдаёт пустоту) и
@@ -172,6 +233,24 @@ class MorningCase(unittest.TestCase):
         self.assertLess(parse, backup)
         self.assertIn("шаг пропущен", text[guard:parse])
         self.assertIn("then", text[guard:parse].splitlines()[0])
+
+    def test_morning_runs_alone_under_flock_and_checks_disk(self):
+        # 23.12.2026: таймер и ручной запуск не работают одновременно (замок
+        # flock; занятый — уходит молча, это не сбой). Диск — та же проверка,
+        # что у конвейера раз в час: с порога alerts.DISK_THRESHOLD_PCT — в ленту.
+        with open(os.path.join(HERE, "deploy", "morning.sh"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        opened = text.index("exec 9>/opt/realtor-service/data/.morning.lock")
+        locked = text.index("flock -n 9")
+        self.assertLess(opened, locked)
+        self.assertLess(locked, text.index("db_backup.py listings.db"))
+        self.assertLess(locked, text.index("$PY orchestrator.py parse"))
+        busy = text[locked:text.index("fi", locked)]
+        self.assertIn("exit 0", busy)
+        self.assertIn("предыдущий прогон ещё идёт", busy)
+        self.assertIn("alerts.check_disk()", text)
+        self.assertNotIn("send_fail", busy)
 
 
 class DraftsCase(unittest.TestCase):

@@ -1,0 +1,16 @@
+# Файловые логи приложения (блок «Диск», 17.12.2026): не больше 10 МБ на
+# файл, три сжатых поколения. Сейчас проги пишут в журнал systemd, который
+# ограничен 50 МБ (journald-50-size.conf) — правило на случай файловых
+# логов. Устанавливает deploy/limits/install.sh.
+/opt/realtor-service/*.log
+/opt/realtor-service/logs/*.log
+/opt/realtor-service/data/*.log
+/opt/realtor-service/access_log.txt
+{
+    size 10M
+    rotate 3
+    compress
+    missingok
+    notifempty
+    copytruncate
+}

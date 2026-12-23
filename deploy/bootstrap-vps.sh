@@ -13,12 +13,22 @@ if [ -f /tmp/realtor.env ]; then
   sudo chmod 600 /etc/realtor/env
 fi
 
-# 2) Изолированное окружение и зависимости.
-sudo apt-get update -qq || true
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-venv || true
+# 2) Изолированное окружение и зависимости. apt — только на новом сервере,
+#    где venv ещё нет: обновление списков пакетов на каждом деплое стоило
+#    минут на медленном диске (17.12.2026: шаг «настраиваем и запускаем» —
+#    19 минут). Не поставилось — деплой красный, а не тихо без venv.
+if [ ! -x venv/bin/python ]; then
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-venv
+fi
 python3 -m venv venv
 ./venv/bin/pip install -q --upgrade pip
 ./venv/bin/pip install -q -r requirements.txt
+
+# 2в) Лимиты сервера (17.12.2026): журнал systemd ≤ 50 МБ, sysctl, logrotate.
+#     Файлы лежат в репозитории (deploy/limits) и ставятся, только когда
+#     отличаются от установленных, — сервер можно пересобрать без потери.
+bash deploy/limits/install.sh
 
 # 2б) Git: runner (root, ноomes HOME может быть не задан) коммитит базу из
 # каталога деплой-юзера — без safe.directory git падает «dubious ownership».

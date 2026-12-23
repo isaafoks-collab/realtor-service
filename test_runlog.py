@@ -293,6 +293,17 @@ class RunnerStateCase(unittest.TestCase):
                 + datetime.timedelta(minutes=runlog.STUCK_MIN + 1))
         self.assertEqual(self.state(live, now=late)[0], "stuck")
 
+    def test_night_pass_is_not_stuck_before_four_hours(self):
+        # ночной прогон идёт без разрыва (23.12.2026): обычные города ждут свой
+        # промежуток в одном проходе — два часа это норма, а не «завис»
+        started = datetime.datetime(2026, 12, 16, 20, 30,
+                                    tzinfo=datetime.timezone.utc)  # 23:30 МСК
+        live = {"pid": 1, "cycle": started.isoformat(), "cities": ["Одинцово"]}
+        soon = started + datetime.timedelta(minutes=runlog.STUCK_MIN + 1)
+        self.assertEqual(self.state(live, now=soon)[0], "busy")
+        late = started + datetime.timedelta(minutes=runlog.STUCK_MIN_NIGHT + 1)
+        self.assertEqual(self.state(live, now=late)[0], "stuck")
+
     def test_silent_depends_on_day_or_night(self):
         live = {"pid": 1, "at": "2026-12-16T12:45:00+00:00", "cycle": None}
         self.assertEqual(self.state(live)[0], "ok")             # 15 мин — день
@@ -439,6 +450,35 @@ class RunnerJournalCase(EnvCase):
             self.assertFalse(runner.run_cycle({}, self.root))
         self.assertEqual(runlog.load(), [])
         self.assertFalse(pathlib.Path(self.data, "runner_live.json").exists())
+
+    def test_night_cycle_is_one_pass(self):
+        # 23.12.2026: ночной прогон идёт без разрыва — новый цикл не начинается,
+        # пока не собраны города предыдущего (pace); дневному ожидание не нужно
+        plans = iter([
+            {"kind": "night", "all": ["Одинцово", "Химки"], "interval": 3600.0},
+            {"kind": "day", "hot": ["Одинцово"], "regular": [],
+             "moscow": [], "intervals": {}}])
+        runner.cycle_plan = lambda cfg, now, last: next(plans)
+        runner.runner_get_last = lambda root: {}
+        runner.runner_set_last = lambda root, state: None
+        runner.run_convert = lambda root: True
+        runner.queue_new_owners = lambda *args, **kwargs: []
+        paces = []
+
+        def fake_collect(cities, data, root, seen, cfg=None, plan=None,
+                         pace=False):
+            paces.append(pace)
+            return ["Одинцово"], {}, True
+
+        runner.collect = fake_collect
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(runner.run_cycle({}, self.root))
+            self.assertTrue(runner.run_cycle({}, self.root))
+        self.assertEqual(paces, [True, False])
+        self.assertEqual([row["mode"] for row in runlog.load()],
+                         ["night", "day"])
+        self.assertEqual([row["planned"] for row in runlog.load()],
+                         [["Одинцово", "Химки"], ["Одинцово"]])
 
     def test_journal_failure_does_not_break_cycle(self):
         self.plan()
@@ -676,6 +716,37 @@ class StatusPageCase(unittest.TestCase):
         with mock.patch.object(webapp.alerts, "summary", return_value={
                 "error": 0, "warn": 0, "info": 0, "last_error": None}):
             self.assertIn("Тревог за сутки нет", webapp.alert_indicator())
+
+    def test_status_shows_disk_with_alarm_threshold(self):
+        # блок «Диск» (23.12.2026): карточка диска на /status и числа в открытом
+        # /api/status — занято как в df, свободно и порог тревоги
+        mb = 1024 * 1024
+
+        def measure(pct, free_mb):
+            return lambda path="/": {"pct": pct, "free": free_mb * mb}
+
+        with mock.patch.object(webapp.alerts, "disk_picture",
+                               measure(85, 1500)):
+            status, body, _ = self.get("/api/status")
+            self.assertEqual(status, 200)
+            disk = json.loads(body)["disk"]
+            self.assertEqual((disk["pct"], disk["threshold"]), (85, 85))
+            page = webapp.render_status(webapp.status_view(self.db, limit=5))
+        self.assertIn("занято 85 % · свободно 1500 МБ", page)
+        self.assertIn("порог тревоги 85 %", page)
+        self.assertIn("порог достигнут", page)
+        with mock.patch.object(webapp.alerts, "disk_picture", measure(40, 6000)):
+            page = webapp.render_status(webapp.status_view(self.db, limit=5))
+        self.assertIn("занято 40 % · свободно 6000 МБ", page)
+        self.assertNotIn("порог достигнут", page)
+        with mock.patch.object(webapp.alerts, "disk_picture",
+                               lambda path="/": None):
+            page = webapp.render_status(webapp.status_view(self.db, limit=5))
+        self.assertIn("замер недоступен", page)
+        # старая карточка без замера тоже рендерится
+        page = webapp.render_status(webapp.runlog.view(
+            os.path.join(self.data, ".."), limit=1))
+        self.assertIn("замер недоступен", page)
 
     def test_render_is_safe_for_odd_records(self):
         picture = webapp.status_view(self.db, limit=5)

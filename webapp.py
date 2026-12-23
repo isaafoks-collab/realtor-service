@@ -688,12 +688,22 @@ def alert_indicator():
             '<a href="/status">журнал прогонов</a></p>')
 
 
+def disk_view():
+    """Диск для /status и /api/status: занятые проценты (как в df), свободно
+    в байтах и порог тревоги (alerts.DISK_THRESHOLD_PCT). None — замера нет."""
+    picture = alerts.disk_picture()
+    if picture is None:
+        return None
+    return dict(picture, threshold=alerts.DISK_THRESHOLD_PCT)
+
+
 def status_view(db_path, limit=60, now=None):
     """Всё, что показывает /status: журнал прогонов и лента тревог
     (runlog.view) плюс база, копия и сводка собственников. База занята
     (конвейер пишет) — страница всё равно откроется, с прочерком."""
     picture = runlog.view(os.path.join(ROOT, "data"), limit=limit, now=now)
     picture["fresh_min"] = None
+    picture["disk"] = disk_view()
     try:
         visible = search(db_path, limit=1)["total"]
         conn = sqlite3.connect(db_path, timeout=5)
@@ -731,6 +741,7 @@ def public_status(picture):
         "alert_counts": {key: counts[key] for key in ("error", "warn", "info")},
         "db": picture.get("db"), "fresh_min": picture.get("fresh_min"),
         "backup_age_h": picture.get("backup_age_h"),
+        "disk": picture.get("disk"),
     }
 
 
@@ -939,8 +950,16 @@ def _cards_html(picture):
             runlog.to_int(digest.get("count")), extra)
     else:
         summary = "ещё не записывалась"
+    disk = picture.get("disk")
+    if not disk:
+        space = "замер недоступен"
+    else:
+        space = "занято %d %% · свободно %d МБ<br>порог тревоги %d %%%s" % (
+            disk["pct"], int(disk["free"]) // 1048576, disk["threshold"],
+            ' — <span class="note warn">порог достигнут</span>'
+            if disk["pct"] >= disk["threshold"] else "")
     cards = [
-        ("База", base), ("Копия базы", copy),
+        ("База", base), ("Копия базы", copy), ("Диск сервера", space),
         ("За сутки", "прогонов %d · сбоев %d<br>новых лотов %d · "
          "собственников в очередь %d" % (
              totals["runs"], totals["failed"], totals["new"],
@@ -1144,10 +1163,13 @@ class Handler(BaseHTTPRequestHandler):
             # свежесть — наружная проверка (workflow site-check) одним запросом
             # видит, что парсер перестал обновлять базу; None — данных нет
             fresh = watchdog_db.freshness_minutes(self.db_path)
+            # диск — процент занятого как в df (порог тревоги alerts.DISK_THRESHOLD_PCT)
+            disk = alerts.disk_picture()
             body = {"status": "ok", "db": os.path.basename(self.db_path),
                     "listings": listings, "journal_mode": journal,
                     "fresh_min": round(fresh, 1) if fresh is not None else None,
-                    "backup_age_h": backup_age_hours(self.db_path)}
+                    "backup_age_h": backup_age_hours(self.db_path),
+                    "disk_pct": disk["pct"] if disk else None}
             self._send(200, json.dumps(body, ensure_ascii=False),
                        "application/json")
         except Exception as error:  # noqa: BLE001 - healthz говорит правду

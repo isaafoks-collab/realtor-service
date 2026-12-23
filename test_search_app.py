@@ -401,6 +401,9 @@ class TestHttp(unittest.TestCase):
         # наружная проверка (workflow site-check): свежесть базы и возраст копии
         self.assertIn("fresh_min", payload)
         self.assertIsNone(payload["backup_age_h"])   # папки backups/ рядом нет
+        # диск: процент занятого как в df (порог тревоги — alerts.DISK_THRESHOLD_PCT)
+        self.assertIsInstance(payload["disk_pct"], int)
+        self.assertGreaterEqual(payload["disk_pct"], 0)
 
     def test_healthz_reports_freshness_and_backup_age(self):
         backups = os.path.join(self.tmp, "backups")

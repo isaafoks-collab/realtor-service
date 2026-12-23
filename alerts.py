@@ -4,7 +4,8 @@
 
 Хранилище — data/alerts.json (ALERTS_PATH), запись атомарная: читатель
 (веб-приложение) всегда видит целый файл. Пишут утренний прогон, runner и
-проверка сайта. Держим последние LIMIT записей.
+проверка сайта. Держим последние LIMIT записей. Диск: check_disk ставит
+предупреждение с порога DISK_THRESHOLD_PCT (в процентах занятого, 23.12.2026).
 
 Запись: {id, at (UTC, ISO), level: error|warn|info, source, text,
 repeats, last_at}. Повтор той же тревоги в течение dedup_minutes не плодит
@@ -13,8 +14,10 @@ redact: токены в ленту не попадают.
 """
 import datetime
 import json
+import math
 import os
 import pathlib
+import shutil
 import time
 
 import jsonstore
@@ -24,6 +27,14 @@ PATH = os.environ.get("ALERTS_PATH", os.path.join("data", "alerts.json"))
 LIMIT = 200
 LEVELS = ("error", "warn", "info")
 DEDUP_MINUTES = 60
+# Порог тревоги по диску, процентов занятого (решение мастера 17.12.2026: после
+# чистки занято 83 %, журнал systemd без лимита дошёл до 773 МБ). Проверки
+# диска в коде не было вовсе — теперь это делает runner (раз в час) и утренний
+# прогон; то же число видно в /api/status и на /status.
+DISK_THRESHOLD_PCT = 85
+# Пока диск выше порога, повторы собираются в одну запись за сутки: иначе
+# почасовая проверка занимала бы всю ленту.
+DISK_DEDUP_MINUTES = 25 * 60
 
 
 def _target(path):
@@ -116,3 +127,39 @@ def summary(hours=24, now=None, path=None):
             last_error = item
     return {"error": counts["error"], "warn": counts["warn"],
             "info": counts["info"], "last_error": last_error}
+
+
+# --- Диск ---------------------------------------------------------------------
+
+def disk_picture(path="/"):
+    """Замер диска: занято в процентах — как показывает df (округление вверх,
+    поэтому «85 %» здесь и в df одно и то же число) — и свободно в байтах.
+    -> None, если замерить не удалось."""
+    try:
+        usage = shutil.disk_usage(path)
+    except OSError:
+        return None
+    whole = usage.used + usage.free
+    if whole <= 0:
+        return None
+    return {"pct": int(math.ceil(usage.used * 100.0 / whole)),
+            "free": usage.free}
+
+
+def disk_text(picture, threshold=DISK_THRESHOLD_PCT):
+    """Текст тревоги. При том же проценте не меняется — повторы сворачиваются."""
+    free_mb = int(round(picture["free"] / 1048576.0 / 100.0) * 100)
+    return ("диск занят на %d %% (свободно ≈%d МБ) — порог тревоги %d %%"
+            % (picture["pct"], free_mb, threshold))
+
+
+def check_disk(threshold=DISK_THRESHOLD_PCT, path="/", now=None, feed=None):
+    """Диск занят не меньше threshold процентов — предупреждение в ленту
+    (source="disk"). Ошибка замера не поднимается: -> (замер | None,
+    запись | None)."""
+    picture = disk_picture(path)
+    if picture is None or picture["pct"] < threshold:
+        return picture, None
+    record = add(disk_text(picture, threshold), level="warn", source="disk",
+                 now=now, path=feed, dedup_minutes=DISK_DEDUP_MINUTES)
+    return picture, record

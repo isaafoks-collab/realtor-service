@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """Тесты ленты тревог сайта (alerts.py, 09.12.2026)."""
+import collections
 import os
 import pathlib
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import alerts
 
@@ -102,6 +104,66 @@ class TestSummary(AlertsCase):
         result = alerts.summary(now=T0)
         self.assertEqual(result["error"], 2)
         self.assertEqual(result["last_error"]["text"], "старая ошибка")
+
+
+class TestDisk(AlertsCase):
+    """Порог тревоги по диску 85 % (блок «Диск», решение мастера 17.12.2026)."""
+    MB = 1024 * 1024
+
+    def usage(self, used_mb, free_mb):
+        usage = collections.namedtuple("usage", "total used free")
+        return usage((used_mb + free_mb) * self.MB, used_mb * self.MB,
+                     free_mb * self.MB)
+
+    def check(self, used_mb, free_mb, **kwargs):
+        with mock.patch.object(alerts.shutil, "disk_usage",
+                               lambda path: self.usage(used_mb, free_mb)):
+            return alerts.check_disk(**kwargs)
+
+    def test_percent_counts_like_df(self):
+        # df округляет вверх: 84,1 % занятого показывается как 85 %
+        self.assertEqual(self.check(8500, 1500)[0]["pct"], 85)
+        self.assertEqual(self.check(8410, 1590)[0]["pct"], 85)
+        self.assertEqual(self.check(8400, 1600)[0]["pct"], 84)
+        self.assertEqual(self.check(8500, 1500)[0]["free"], 1500 * self.MB)
+
+    def test_below_threshold_is_silent(self):
+        picture, record = self.check(7800, 1580)
+        self.assertEqual((picture["pct"], record), (84, None))
+        self.assertEqual(alerts.load(), [])
+
+    def test_threshold_puts_one_warning_with_repeats(self):
+        picture, record = self.check(7903, 1478, now=T0)
+        self.assertEqual((picture["pct"], record["level"], record["source"]),
+                         (85, "warn", "disk"))
+        self.assertEqual(record["text"],
+                         "диск занят на 85 % (свободно ≈1500 МБ) — "
+                         "порог тревоги 85 %")
+        # почасовая проверка при том же проценте растит счётчик, а не ленту
+        for hours in (1, 2, 3):
+            again = self.check(7903, 1478, now=T0 + hours * HOUR)
+            self.assertEqual((again[1]["id"], again[1]["repeats"]), (1, hours))
+        self.assertEqual(len(alerts.load()), 1)
+        # свободное место меняется в пределах ста МБ — текст тот же
+        self.assertEqual(self.check(7903, 1460, now=T0 + 4 * HOUR)[1]["id"], 1)
+        # новый процент — новая запись
+        grown = self.check(7990, 1391, now=T0 + 4 * HOUR)[1]
+        self.assertEqual((grown["id"], grown["text"][:18]), (2, "диск занят на 86 %"))
+        # окно повторов (25 часов) прошло — снова новая запись с нулём
+        late = self.check(7903, 1478, now=T0 + 30 * HOUR)[1]
+        self.assertEqual((late["id"], late["repeats"]), (3, 0))
+
+    def test_other_threshold_and_error(self):
+        record = self.check(6000, 4000, threshold=50, now=T0)[1]
+        self.assertIn("порог тревоги 50 %", record["text"])
+        self.assertEqual(record["level"], "warn")
+
+        def broken(path):
+            raise OSError("нет диска")
+
+        with mock.patch.object(alerts.shutil, "disk_usage", broken):
+            self.assertEqual(alerts.check_disk(), (None, None))
+        self.assertEqual(len(alerts.load()), 1)
 
 
 if __name__ == "__main__":

@@ -36,7 +36,10 @@ NOTE_LIMIT = 10           # замечаний на прогон
 MIN_BEAT_SEC = 120        # пульс без смены состояния — не чаще
 SILENT_MIN_DAY = 30       # днём горячий город ходит каждые 7–13 минут
 SILENT_MIN_NIGHT = 150    # ночью полный прогон раз в час
-STUCK_MIN = 120           # один прогон столько идти не может
+STUCK_MIN = 120           # дневной прогон столько идти не может
+STUCK_MIN_NIGHT = 240     # ночной прогон идёт без разрыва (23.12.2026):
+                          # обычные города ждут свой промежуток внутри одного
+                          # прохода, все города — до двух часов
 MSK = datetime.timezone(datetime.timedelta(hours=3))
 
 # Какая строка журнала прогона стоит внимания и какого она уровня
@@ -317,8 +320,8 @@ class Cycle:
 # --- Сводка для страницы -----------------------------------------------------
 
 def _night(now):
-    """Ночная смена 23:00–07:00 МСК — как runner.is_night: полный прогон
-    раз в час, поэтому и терпения больше."""
+    """Ночная смена 23:00–07:00 МСК — как runner.is_night: ночной прогон
+    идёт без разрыва, поэтому и терпения больше."""
     hour = now.astimezone(MSK).hour
     return hour >= 23 or hour < 7
 
@@ -333,9 +336,10 @@ def runner_state(live, last_end, now):
     cycle = parse_time(live.get("cycle"))
     if cycle is not None:
         minutes = max(0.0, (now - cycle).total_seconds() / 60.0)
-        if minutes > STUCK_MIN:
+        stuck = STUCK_MIN_NIGHT if _night(cycle) else STUCK_MIN
+        if minutes > stuck:
             return "stuck", ("прогон идёт %s — дольше %d минут не бывает, "
-                             "конвейер завис" % (fmt_age(minutes), STUCK_MIN))
+                             "конвейер завис" % (fmt_age(minutes), stuck))
         return "busy", "идёт прогон с %s МСК, городов: %d" % (
             fmt_msk(cycle), len(live.get("cities") or []))
     stamps = [stamp for stamp in (parse_time(live.get("at")), parse_time(last_end))

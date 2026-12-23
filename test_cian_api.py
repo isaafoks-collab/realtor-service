@@ -6,9 +6,11 @@
 Запуск: python -m unittest test_cian_api"""
 import contextlib
 import copy
+import datetime
 import io
 import os
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -358,16 +360,34 @@ class TestRunnerCollect(unittest.TestCase):
             return 0, 0, list(targets)
         self.enterContext(mock.patch.object(parser_yandex, "collect_cities", fake_yandex))
 
-    def collect(self, cities, now):
+    def collect(self, cities, now, pace=False):
+        # now — момент (как раньше) или идущие часы (для ночного ожидания)
+        clock = now if callable(now) else (lambda: now)
         data = {"listings": {}, "owners": []}
         with contextlib.redirect_stdout(io.StringIO()):
             done, extra, ran = runner.collect(cities, data, ".", set(), self.cfg,
-                                              self.plan, lambda: now)
+                                              self.plan, clock, pace=pace)
         # как run_cycle: собранные города отмечаются, служебные ключи сохраняются
         for city in done:
-            self.state[city] = now
+            self.state[city] = clock()
         self.state.update(copy.deepcopy(extra))
         return done, extra, ran
+
+    NIGHT = datetime.datetime(2026, 12, 23, 2, 0, tzinfo=runner.MSK)
+    MORNING = NIGHT.replace(hour=7, minute=5)
+
+    def paced(self, cities):
+        """Ночной сбор (pace): часы идут как в жизни — ожидание двигает время."""
+        clock = [10000.0]
+        self.sleeps = []
+        self.enterContext(mock.patch.object(runner, "msk_now", lambda: self.moment))
+
+        def sleep(seconds):
+            self.sleeps.append(seconds)
+            clock[0] += seconds
+
+        self.enterContext(mock.patch.object(runner.time_mod, "sleep", sleep))
+        return self.collect(cities, lambda: clock[0], pace=True)
 
     def test_hot_city_first_and_regular_paced(self):
         done, extra, _ = self.collect(["Подольск", "Химки", "Одинцово"], now=10000.0)
@@ -416,6 +436,70 @@ class TestRunnerCollect(unittest.TestCase):
         self.state = {"yandex": {"Одинцово": 9900.0}}
         _, _, ran = self.collect(["Одинцово"], now=10000.0)
         self.assertEqual((self.yandex_calls, ran), ([], False))
+
+    def test_night_pass_waits_out_the_gap_in_the_same_cycle(self):
+        # 23.12.2026: ночью новый цикл не начинается, пока не собраны города
+        # предыдущего. Обычный город, которому рано из-за REGULAR_GAP, ждёт
+        # свой промежуток здесь же — конвертация одна на проход, а не на 5–6
+        # городов (до 62 за ночь).
+        self.moment = self.NIGHT
+        done, extra, _ = self.paced(["Подольск", "Химки", "Мытищи"])
+        self.assertEqual(done, ["Подольск", "Химки", "Мытищи"])
+        self.assertEqual(self.sleeps, [runner.REGULAR_GAP, runner.REGULAR_GAP])
+        self.assertEqual(extra["cian_regular_last"],
+                         10000.0 + 2 * runner.REGULAR_GAP)
+
+    def test_night_pass_stops_when_morning_comes(self):
+        # 07:00 МСК — города переходят к дневному расписанию, ночной сбор закрыт
+        self.moment = self.MORNING
+        done, _, _ = self.paced(["Подольск", "Химки"])
+        self.assertEqual((done, self.api_calls, self.sleeps), ([], [], []))
+
+    def test_night_pass_skips_fresh_cities_without_waiting(self):
+        # город, собранный только что (меньше 70 % ночного интервала), не ждёт
+        self.moment = self.NIGHT
+        self.state = {"Химки": 10000.0 - 100, "cian_regular_last": 0.0}
+        done, _, _ = self.paced(["Подольск", "Химки"])
+        self.assertEqual(done, ["Подольск"])
+        self.assertEqual((self.api_calls, self.sleeps), (["Подольск"], []))
+
+    def test_night_pass_never_delays_the_hot_city(self):
+        self.moment = self.NIGHT
+        self.state = {"cian_regular_last": 10000.0 - 10}
+        done, _, _ = self.paced(["Одинцово"])
+        self.assertEqual((done, self.sleeps), (["Одинцово"], []))
+
+
+class TestRunnerLimits(unittest.TestCase):
+    """Предел конвертации и проверка диска (блок «Диск и быстрые победы»)."""
+
+    def test_convert_timeout_is_1800_seconds(self):
+        # 17.12.2026: под нагрузкой деплоя конвертация не уложилась в 900 секунд
+        seen = {}
+
+        def fake_run(*args, **kwargs):
+            seen.update(kwargs)
+            return subprocess.CompletedProcess(args[0], 0, "", "")
+
+        with mock.patch.object(runner.subprocess, "run", fake_run):
+            self.assertTrue(runner.run_convert("."))
+        self.assertEqual(seen["timeout"], 1800)
+
+    def test_check_disk_reports_to_the_feed_and_never_raises(self):
+        calls = []
+        with mock.patch.object(runner.alerts, "check_disk",
+                               lambda: calls.append(1)):
+            runner.check_disk()
+        self.assertEqual(calls, [1])
+
+        def broken():
+            raise OSError("диск не отвечает")
+
+        out = io.StringIO()
+        with mock.patch.object(runner.alerts, "check_disk", broken), \
+                redirect_stdout(out):
+            runner.check_disk()          # ошибка ленты цикл не роняет
+        self.assertIn("[ОШИБКА] проверка диска: OSError", out.getvalue())
 
 
 if __name__ == "__main__":

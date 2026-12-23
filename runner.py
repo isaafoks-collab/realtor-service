@@ -5,7 +5,9 @@
 - Одинцово: каждые 10 минут днём, 07:00–23:00 (с запасом на джиттер —
   фактические 7–13 минут: свежий собственник виден не позже четверти часа);
 - Москва и прочие города МО: раз в час, по одному городу за цикл;
-- ночью (23:00–07:00): полный прогон всех городов раз в час.
+- ночью (23:00–07:00): полный прогон всех городов, и новый цикл не начинается,
+  пока не собраны города предыдущего (23.12.2026; раньше циклы шли без паузы —
+  до 62 конвертаций за ночь, сайт всю ночь был под нагрузкой).
 
 Сбор: ЦИАН через API поиска (parser_cian.collect_city_api: новейшие по дате
 публикации собственники, дозатор запросов — у API есть лимит с одного IP) +
@@ -29,6 +31,7 @@ from datetime import datetime, timedelta, timezone
 
 import yaml
 
+import alerts
 import db_schema
 import jsonstore
 import metrics
@@ -47,6 +50,12 @@ DB_PATH = "listings.db"
 # YANDEX_BLOCK_MINUTES: с IP дата-центра проходит лишь запрос из десяти.
 REGULAR_GAP = 150.0
 YANDEX_BLOCK_MINUTES = 15
+# Предел конвертации, секунды: обычно она занимает 3–8 минут, а под нагрузкой
+# деплоя не уложилась в 900 — цикл упал по таймауту (17.12.2026).
+CONVERT_TIMEOUT = 1800
+# Диск проверяется раз в час: с порога alerts.DISK_THRESHOLD_PCT — тревога в
+# ленту сайта (17.12.2026: журнал без лимита съел 773 МБ, проверки не было).
+DISK_CHECK_SEC = 3600
 
 # Журнал прогона на сайте (runlog.Cycle), пока идёт настоящий прогон; иначе
 # None, и log() пишет только в журнал сервера.
@@ -130,7 +139,7 @@ def run_convert(root):
     proc = subprocess.run(
         [sys.executable, os.path.join(root, "json_to_db.py")], cwd=root,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=900, env=dict(os.environ, PYTHONUTF8="1"))
+        timeout=CONVERT_TIMEOUT, env=dict(os.environ, PYTHONUTF8="1"))
     ok = proc.returncode == 0
     if not ok:
         log("[ОШИБКА] json_to_db: код %s: %s" %
@@ -241,14 +250,19 @@ def yandex_targets(cities, stamps, now_ts, interval, limits=None, block_until=0.
             if now_ts - float(stamps.get(city) or 0) >= limits.get(city, interval)]
 
 
-def collect(cities, data, root, seen, cfg=None, plan=None, now=None):
+def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False):
     """Сбор по городам: ЦИАН через API, затем Яндекс. Ошибка города не роняет
     цикл.
 
     ЦИАН: один запрос на город за цикл, в порядке cian_order; обычные города
     — не чаще одного запроса в REGULAR_GAP секунд, чтобы горячий город всегда
-    укладывался в бюджет API (parser_cian.API_BUDGET_PER_HOUR). API на паусе
+    укладывался в бюджет API (parser_cian.API_BUDGET_PER_HOUR). API на паузе
     (капча, лимит) — остальные города не штурмуем, придём следующим циклом.
+    pace — ночной прогон без разрыва (23.12.2026): обычный город, которому рано
+    из-за REGULAR_GAP, не откладывается на следующий цикл, а ждёт свой
+    промежуток здесь же — новый цикл (и конвертация) не начинается, пока не
+    собраны города этого. С 07:00 МСК ночной сбор останавливается: города
+    переходят к дневному расписанию.
     Возвращает (собранные ЦИАНом города, состояние для runner_state):
     только собранные считаются «на ход» отработавшими."""
     import parser_cian
@@ -270,6 +284,10 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None):
     done, waiting = [], 0
     last_regular = float(state.get("cian_regular_last") or 0)
     for city in cian_order(cities, state, hot):
+        if pace and not is_night(msk_now()):
+            log("[НОЧЬ] утро — ночной прогон закончен, остальные города "
+                "соберёт дневное расписание")
+            break
         rid = parser_cian.region_id_for(city)
         if rid is None:
             # своего региона в ЦИАН нет: город собирает только Яндекс
@@ -278,8 +296,13 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None):
         interval = city_interval(city, plan)
         if clock() - float(state.get(city) or 0) < interval * 0.7:
             continue
-        if city not in hot and clock() - last_regular < REGULAR_GAP:
-            continue
+        gap_left = REGULAR_GAP - (clock() - last_regular)
+        if city not in hot and gap_left > 0:
+            if not pace:
+                continue
+            log("[НОЧЬ] до следующего обычного города %d с (%s)"
+                % (int(gap_left), city))
+            time_mod.sleep(gap_left)
         try:
             result = parser_cian.collect_city_api(sess, city, rid, listings, owners,
                                                   seen, log=log)
@@ -360,11 +383,15 @@ def run_cycle(cfg, root):
     start_iso = datetime.now(timezone.utc).isoformat()
 
     plan = cycle_plan(cfg, msk_now(), runner_get_last(root))
-    if plan["kind"] == "night":
+    # Ночной прогон идёт без разрыва: новый цикл не начинается, пока не собраны
+    # города предыдущего (23.12.2026 — решение мастера; см. collect, pace).
+    pacing = plan["kind"] == "night"
+    if pacing:
         cities = plan["all"]
         if not cities:
             return False
-        log("[НОЧЬ] полный прогон: %d городов" % len(cities))
+        log("[НОЧЬ] полный прогон: %d городов (конвертация — одна на проход)"
+            % len(cities))
     else:
         cities = plan["hot"] + plan["regular"] + plan["moscow"]
         if not cities:
@@ -379,8 +406,9 @@ def run_cycle(cfg, root):
     _NOTE_SINK = journal
     try:
         _beat(cycle=journal.record["at"], cities=cities, root=root)
+        pacing_kwargs = {"pace": True} if pacing else {}
         collected, extra, yandex_ran = collect(cities, data, root, seen, cfg,
-                                               plan)
+                                               plan, **pacing_kwargs)
         journal.record["after"] = len(data["listings"])
         if not collected and not yandex_ran:
             return False
@@ -469,13 +497,27 @@ def started(root):
             % (type(e).__name__, e))
 
 
+def check_disk():
+    """Диск — в ленту тревог сайта с порога alerts.DISK_THRESHOLD_PCT.
+    Ошибка замера или ленты цикл не роняет."""
+    try:
+        alerts.check_disk()
+    except Exception as e:  # noqa: BLE001 - лента тревог второстепенна
+        log("[ОШИБКА] проверка диска: %s: %s" % (type(e).__name__, e))
+
+
 def main():
     cfg = load_config()
     log("Runner стартует; конфиг: %s" % CONFIG_PATH)
     tick = int(cfg.get("tick_seconds", 30))
     started(ROOT)
+    check_disk()
+    last_disk = time_mod.time()
     while True:
         _beat(root=ROOT)
+        if time_mod.time() - last_disk >= DISK_CHECK_SEC:
+            check_disk()
+            last_disk = time_mod.time()
         try:
             run_cycle(cfg, ROOT)
         except Exception as e:  # H2: любое падение — с контекстом в лог

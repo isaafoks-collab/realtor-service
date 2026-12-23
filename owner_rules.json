@@ -1,12 +1,13 @@
 {
-  "version": 2,
+  "version": 3,
   "semantics": {
     "hard_agent": "OR сильных сигналов: достаточно одного. hard отменяет verdict=1.",
     "is_by_homeowner_false": "только явный false (0); NULL — soft-данные, не вердикт",
-    "calltracking": "hard только при is_calltracking_enabled=1 И phone_is_calltracking=1 (приём звонков через площадку); иначе soft",
+    "calltracking": "НЕ агентский сигнал (23.12.2026, решение мастера): ЦИАН включает коллтрекинг и собственникам — 3425 из 3433 лотов с флагом собственника. Правило calltracking_platform выключено (calltracking_enabled=false), его память в verdict_rules не вспоминается. Если включить обратно: hard при is_calltracking_enabled=1 И phone_is_calltracking=1, иначе soft",
+    "user_type": "тип автора (user.userType): агентские — список user_types и любые будущие realtor_*; типы из user_types_owner собственнические — realtor_not_commerce в API ЦИАН это частные собственники (все такие лоты: isByHomeowner=true, isAgent=false). Такой лот агент только по флагам площадки: isAgent=true или isByHomeowner=false",
     "null_fields": "NULL не доказывает агента и не доказывает собственника; даёт soft-вес",
     "verdict_rules": "в verdict_rules пишется имя сработавшего правила",
-    "hard_memory": "сильный признак не забывается: сработавшее hard-правило остаётся в verdict_rules при любом пересчёте. Данные источника приходят и уходят («только id», обрезанный анонс), а агентом лот был и остаётся. Сброс — только вручную",
+    "hard_memory": "сильный признак не забывается: сработавшее hard-правило остаётся в verdict_rules при любом пересчёте. Данные источника приходят и уходят («только id», обрезанный анонс), а агентом лот был и остаётся. Сброс — только вручную. Два уточнения (23.12.2026): выключенное правило свою память не вспоминает; память user_type_agent снимается, когда оффер на месте и называет собственнический тип — так снята память старого правила «realtor_not_commerce = агент»",
     "recompute": "вердикт — функция от всех известных доказательств (строка listings + оффер из listings.json + сырые записи источников) и пересчитывается в каждом прогоне конвейера, а не один раз",
     "human_mark": "human_marked_agent ставит mark_call.py после звонка: метка человека финальна, автоматика её не пересматривает",
     "text_agent": "фразовые шаблоны по полному тексту лота (латинские двойники букв нормализуются). Одного слова мало: «без агентов» и «услуги риэлтора не нужны» пишут собственники"
@@ -20,12 +21,14 @@
     "user_is_agent": true,
     "user_types": [
       "realtor",
-      "realtor_not_commerce",
       "realtor_based",
       "agent",
       "agency",
       "developer",
       "builder"
+    ],
+    "user_types_owner": [
+      "realtor_not_commerce"
     ],
     "author_types": [
       "AGENT",
@@ -33,12 +36,11 @@
       "DEVELOPER",
       "PRIVATE_AGENT",
       "REALTOR",
-      "REALTOR_NOT_COMMERCE",
       "REALTOR_BASED",
       "BUILDER"
     ],
     "is_by_homeowner_false": true,
-    "calltracking_enabled": true,
+    "calltracking_enabled": false,
     "calltracking_requires_platform_calls": true,
     "human_mark_rule": "human_marked_agent"
   },
@@ -95,7 +97,7 @@
   "merge_priority": {
     "hard_agent": "hard-признак любого источника => verdict=2, social-собственник его не отменяет",
     "social_owner": "явные маркеры собственника в соцпосте => verdict=1, если нет hard и явных агентских маркеров",
-    "calltracking": "is_calltracking_enabled=1 И phone_is_calltracking=1 хотя бы у одного источника => hard, verdict=2; факт коллтрекинга не теряется при выборе соцтелефона",
+    "calltracking": "коллтрекинг площадки — НЕ агентский сигнал (правило выключено 23.12.2026; см. semantics.calltracking). При включении calltracking_enabled: is_calltracking_enabled=1 И phone_is_calltracking=1 хотя бы у одного источника => hard, verdict=2; факт коллтрекинга не теряется при выборе соцтелефона",
     "phone": [
       "social",
       "direct",

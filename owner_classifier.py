@@ -8,13 +8,16 @@
 
 Сильные (hard) агентские признаки — это ИЛИ:
   * user.isAgent = true;
-  * userType / author_type агентский или застройщика;
+  * userType / author_type агентский или застройщика. realtor_not_commerce —
+    тип частных собственников в API ЦИАН (23.12.2026): агентским не считается,
+    лот решается по флагам площадки (isAgent, isByHomeowner);
   * isByHomeowner = false — только явный false (0), NULL сюда не входит;
-  * isCalltrackingEnabled = true И phone_is_calltracking = 1
-    (приём звонков через площадку);
   * автор называет себя агентом/риэлтором в тексте объявления
     (text_agent.self_identification);
   * human_marked_agent — лот пометил человек после звонка (mark_call.py).
+
+Коллтрекинг площадки (isCalltrackingEnabled и номер коллтрекинга) агентским
+сигналом не считается: ЦИАН включает его и собственникам (23.12.2026).
 
 Если hard-признак сработал, verdict=1 невозможен, даже когда стоит
 isByHomeowner=true — это общее правило отсечения, а не точечный хак.
@@ -24,7 +27,11 @@ isByHomeowner=true — это общее правило отсечения, а �
     из listings.json и сырые записи источников (raw_listings) — одной функцией
     verdict_for; полный прогон и пересчёт при слиянии не расходятся;
   * hard-признак не забывается: сработавшее правило остаётся в verdict_rules,
-    даже если данные источника потом пропали («только id», обрезанный анонс);
+    даже если данные источника потом пропали («только id», обрезанный анонс).
+    Два уточнения (23.12.2026): выключенное правило свою память не вспоминает;
+    память правила типа (user_type_agent) снимается, когда оффер на месте и
+    называет собственнический тип — так снимается память старого правила
+    «realtor_not_commerce = агент»;
   * метка человека (human_marked_agent) финальна — автоматика её не трогает.
 
 NULL-поля — soft-данные: они могут добавить вес, но сами вердикт не дают.
@@ -70,6 +77,12 @@ OWNER_SQL = "verdict = 1"
 # Hard-правила по полям площадки. Порядок = порядок имён в verdict_rules.
 PLATFORM_HARD_RULES = ("user_is_agent", "user_type_agent", "author_type_agent",
                        "is_by_homeowner_false", "calltracking_platform")
+# Выключатель каждого платформенного правила в hard_agent (без имени — включено
+# всегда). Выключенное правило и память свою не вспоминает: иначе его не
+# отключить — старые записи держали бы лот агентом навсегда.
+PLATFORM_RULE_SWITCHES = {"user_is_agent": "user_is_agent",
+                          "is_by_homeowner_false": "is_by_homeowner_false",
+                          "calltracking_platform": "calltracking_enabled"}
 
 # Латинские буквы-двойники внутри русских слов («пpодaжа oт cобственника»).
 _LATIN_LOOKALIKES = str.maketrans("aceopxhkmty", "асеорхнкмту")
@@ -185,9 +198,12 @@ def _text_hits(group, text):
 
 
 def hard_rule_names(rules):
-    """Все имена hard-правил: их классификатор не забывает."""
-    names = list(PLATFORM_HARD_RULES)
-    for name in (rules["hard_agent"].get("human_mark_rule"),
+    """Все имена hard-правил: их классификатор не забывает. Выключенное
+    платформенное правило в список не входит — его память не вспоминается."""
+    hard = rules["hard_agent"]
+    names = [name for name in PLATFORM_HARD_RULES
+             if hard.get(PLATFORM_RULE_SWITCHES.get(name, ""), True)]
+    for name in (hard.get("human_mark_rule"),
                  _text_group(rules, "self_identification").get("rule")):
         if name and name not in names:
             names.append(name)
@@ -202,6 +218,14 @@ def human_marked(rule_text, rules):
 
 # --- Правила ----------------------------------------------------------------
 
+def _user_type_is_owner(user_type, rules):
+    """Тип автора назван собственническим (hard_agent.user_types_owner)."""
+    user_type = (user_type or "").strip().lower()
+    owners = {str(item).strip().lower() for item in
+              rules["hard_agent"].get("user_types_owner") or []}
+    return user_type in owners
+
+
 def _user_type_is_agent(user_type, rules):
     user_type = (user_type or "").strip().lower()
     if not user_type:
@@ -210,6 +234,10 @@ def _user_type_is_agent(user_type, rules):
                for item in rules["hard_agent"].get("user_types", [])}
     if user_type in allowed:
         return True
+    # Собственнический тип не агентский, даже когда начинается с realtor_
+    # (у ЦИАН realtor_not_commerce — частные собственники, 23.12.2026).
+    if _user_type_is_owner(user_type, rules):
+        return False
     # Любые будущие realtor_* — агентские, даже если не перечислены.
     return user_type == "realtor" or user_type.startswith("realtor_")
 
@@ -256,6 +284,16 @@ def classify(row, rec, rules, phone_counts, author_stats):
     # Память сильных признаков: данные источника приходят и уходят,
     # а агентом лот был и остаётся.
     hard += [name for name in known_hard if name in stored]
+
+    # Память правила типа сверяется с оффером, пока оффер на месте (23.12.2026):
+    # до этого дня realtor_not_commerce считался агентским, и память
+    # user_type_agent держала агентами частных собственников ЦИАН. Оффер
+    # называет собственнический тип — память снимается; настоящий агент и так
+    # ловится по флагам площадки (isAgent, isByHomeowner=false) ниже. Данных
+    # нет («только id») — память работает как прежде.
+    if "user_type_agent" in hard and _user_type_is_owner(
+            user.get("userType"), rules):
+        hard.remove("user_type_agent")
 
     # --- Сильные агентские сигналы ---
     if rules["hard_agent"].get("user_is_agent") and user.get("isAgent") is True:

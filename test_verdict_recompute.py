@@ -11,7 +11,10 @@ listings.json у них уже был полный оффер с userType=realto
   * сильный признак не забывается, когда данные источника пропали;
   * метка человека переживает прогон конвейера;
   * по тексту объявления видны самоназванный агент и «агент уже есть»;
-  * полный прогон и пересчёт при слиянии дают один вердикт.
+  * полный прогон и пересчёт при слиянии дают один вердикт;
+  * с 23.12.2026 (решение мастера): realtor_not_commerce — тип частных
+    собственников ЦИАН, коллтрекинг — не агентский сигнал; память этих двух
+    старых правил снимается, как только оффер на месте (PrivateOwnerTypeCase).
 
 Запуск: python -m unittest test_verdict_recompute -v
 """
@@ -37,12 +40,18 @@ from test_f2_sources import make_raw, telegram_raw
 
 URL = "https://www.cian.ru/sale/flat/900001/"
 OWNER_RULES = "is_owner_true; author_type_owner"
-AGENT_RULES = "user_type_agent; calltracking_platform; hard_agent_override"
+AGENT_RULES = "user_type_agent; hard_agent_override"
+# Вердикт частного собственника ЦИАН с полным оффером (isByHomeowner=true,
+# тип realtor_not_commerce, коллтрекинг включён).
+PRIVATE_OWNER_RULES = "is_by_homeowner_true; is_owner_true; author_type_owner"
+# Что писало старое правило (до 23.12.2026) в verdict_rules таким лотам.
+OLD_RULES_MEMORY = "user_type_agent; calltracking_platform; hard_agent_override"
 
 # Запись «только id»: ЦИАН в HTML-режиме отдаёт id без оффера, собственник
 # опознан по бейджу на карточке.
 ID_ONLY = {"city": "Домодедово", "raw": {"id": "900001", "raw": {}}}
-# Тот же лот, когда ЦИАН отдал полный оффер: риэлтор с коллтрекингом.
+# Тот же лот, когда ЦИАН отдал полный оффер: агент (realtor_based) под флагом
+# собственника и с коллтрекингом.
 FULL_OFFER = {
     "id": 900001,
     "bargainTerms": {"price": 5610000},
@@ -53,14 +62,14 @@ FULL_OFFER = {
     "phones": [{"countryCode": "7", "number": "9878010367"}],
     "isCalltrackingEnabled": True,
     "isByHomeowner": True,
-    "user": {"isAgent": False, "userType": "realtor_not_commerce",
+    "user": {"isAgent": False, "userType": "realtor_based",
              "cianUserId": 111},
 }
 FULL = {"city": "Домодедово", "raw": FULL_OFFER}
 
 
-class ConverterRunCase(unittest.TestCase):
-    """json_to_db.py во временной папке, три прогона на одном лоте."""
+class ConverterMixin:
+    """json_to_db.py во временной папке: прогон на одном лоте, чтение строки."""
 
     @classmethod
     def setUpClass(cls):
@@ -97,6 +106,10 @@ class ConverterRunCase(unittest.TestCase):
         finally:
             conn.close()
 
+
+class ConverterRunCase(ConverterMixin, unittest.TestCase):
+    """Три прогона на одном лоте: память сильного признака и метка человека."""
+
     def test_1_id_only_owner_gets_one(self):
         ConverterRunCase.convert(ID_ONLY, ["900001"])
         self.assertEqual(self.lot(), (1, OWNER_RULES, None))
@@ -126,6 +139,79 @@ class ConverterRunCase(unittest.TestCase):
             conn.close()
         ConverterRunCase.convert(FULL, ["900001"])
         self.assertEqual(self.lot(), (2, "human_marked_agent", 5610000.0))
+
+
+PRIVATE_OWNER_OFFER = dict(FULL_OFFER, user={
+    "isAgent": False, "userType": "realtor_not_commerce", "cianUserId": 222})
+PRIVATE_OWNER = {"city": "Домодедово", "raw": PRIVATE_OWNER_OFFER}
+
+
+class PrivateOwnerTypeCase(ConverterMixin, unittest.TestCase):
+    """realtor_not_commerce — частный собственник ЦИАН (23.12.2026, решение
+    мастера по сухому прогону 17.12): коллтрекинг площадки и этот тип не
+    делают лот агентским, память старых правил снимается самим конвейером."""
+
+    @classmethod
+    def remember_old_rules(cls):
+        """База в состоянии до 23.12.2026: лот с этим оффером был агентом."""
+        cls.convert(PRIVATE_OWNER, ["900001"])
+        conn = sqlite3.connect(cls.db)
+        try:
+            conn.execute("UPDATE listings SET verdict=2, verdict_rules=? "
+                         "WHERE url=?", (OLD_RULES_MEMORY, URL))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_1_private_owner_with_calltracking_is_owner(self):
+        PrivateOwnerTypeCase.convert(PRIVATE_OWNER, ["900001"])
+        self.assertEqual(self.lot(), (1, PRIVATE_OWNER_RULES, 5610000.0))
+        result = webapp.search(self.db, city="Домодедово", limit=10)
+        self.assertEqual(result["total"], 1, "собственник не попал в выдачу")
+
+    def test_2_pipeline_releases_memory_of_old_rules(self):
+        # сервер и ноутбук хранят память старого правила: лот остался бы
+        # агентом навсегда, даже с новыми правилами, — конвейер снимает её
+        # в первом же прогоне, пока оффер на месте
+        PrivateOwnerTypeCase.remember_old_rules()
+        self.assertEqual(self.lot(), (2, OLD_RULES_MEMORY, 5610000.0))
+        PrivateOwnerTypeCase.convert(PRIVATE_OWNER, ["900001"])
+        self.assertEqual(self.lot(), (1, PRIVATE_OWNER_RULES, 5610000.0))
+
+    def test_3_data_gone_owner_stays_by_platform_flag(self):
+        # после снятия памяти оффер ушёл («только id»): вердикт держится на
+        # флаге площадки из записи (обогащение не затирается); у настоящего
+        # агента память без оффера не забывается — ConverterRunCase, шаг 3
+        PrivateOwnerTypeCase.remember_old_rules()
+        PrivateOwnerTypeCase.convert(PRIVATE_OWNER, ["900001"])
+        PrivateOwnerTypeCase.convert(ID_ONLY, ["900001"])
+        self.assertEqual(self.lot(), (1, PRIVATE_OWNER_RULES, None))
+
+    def test_4_platform_flags_still_make_agent(self):
+        # тот же тип, но ЦИАН говорит «агент» или «не собственник»
+        flagged = dict(PRIVATE_OWNER_OFFER, user=dict(
+            PRIVATE_OWNER_OFFER["user"], isAgent=True))
+        self.convert({"city": "Домодедово", "raw": flagged}, ["900001"])
+        self.assertEqual(self.lot(), (2, "user_is_agent; hard_agent_override",
+                                      5610000.0))
+        not_homeowner = dict(PRIVATE_OWNER_OFFER, isByHomeowner=False)
+        self.convert({"city": "Домодедово", "raw": not_homeowner}, ["900001"])
+        # память user_is_agent от прошлого прогона осталась — она и должна
+        # остаться: правило типа снялось бы, а флаг «это агент» не забывается
+        self.assertEqual(self.lot(),
+                         (2, "user_is_agent; is_by_homeowner_false; "
+                             "hard_agent_override", 5610000.0))
+
+    def test_5_human_mark_wins_over_owner_type(self):
+        self.convert(PRIVATE_OWNER, ["900001"])
+        conn = sqlite3.connect(self.db)
+        try:
+            db_schema.ensure(conn)
+            mark_call.mark_call(conn, URL, "agent", apply=True)
+        finally:
+            conn.close()
+        self.convert(PRIVATE_OWNER, ["900001"])
+        self.assertEqual(self.lot()[1], "human_marked_agent")
 
 
 class OneVerdictFunctionCase(unittest.TestCase):
@@ -163,10 +249,10 @@ class OneVerdictFunctionCase(unittest.TestCase):
         agent = make_raw(
             "cian", "111", cadastral_number=None, price=None,
             phone="+79160000001", is_calltracking_enabled=1,
-            phone_is_calltracking=1, author_type="REALTOR_NOT_COMMERCE",
+            phone_is_calltracking=1, author_type="REALTOR_BASED",
             is_by_homeowner=1, raw_json={
-                "userType": "realtor_not_commerce",
-                "user": {"userType": "realtor_not_commerce",
+                "userType": "realtor_based",
+                "user": {"userType": "realtor_based",
                          "isAgent": False},
                 "description": "Квартира"})
         dedup.run(self.conn, [agent])
@@ -317,18 +403,59 @@ class HardMemoryCase(unittest.TestCase):
         remembered = {"author_type": "собственник", "is_owner": 1,
                       "verdict_rules": "user_type_agent; calltracking_platform; "
                                        "hard_agent_override"}
+        # память работающего правила (user_type_agent) держит лот агентом;
+        # память выключенного (calltracking_platform, 23.12.2026) не вспоминается
         verdict, rules, _ = owner_classifier.classify(
             remembered, {"raw": {}}, self.rules, {}, {})
         self.assertEqual((verdict, rules),
-                         (2, "user_type_agent; calltracking_platform; "
-                             "hard_agent_override"))
+                         (2, "user_type_agent; hard_agent_override"))
         # Новый признак добавляется, прежние не пропадают.
-        remembered["verdict_rules"] = "calltracking_platform"
+        remembered["verdict_rules"] = "user_type_agent"
         verdict, rules, _ = owner_classifier.classify(
             dict(remembered, author_type="AGENT"), {"raw": {}},
             self.rules, {}, {})
-        self.assertEqual(rules, "author_type_agent; calltracking_platform; "
+        self.assertEqual(rules, "user_type_agent; author_type_agent; "
                                 "hard_agent_override")
+
+    def test_switched_off_rule_is_not_remembered(self):
+        # правило коллтрекинга выключено: его память больше не делает лот
+        # агентом — решают остальные доказательства (здесь — собственник)
+        row = {"author_type": "собственник", "is_owner": 1,
+               "verdict_rules": "calltracking_platform; hard_agent_override"}
+        verdict, rules, _ = owner_classifier.classify(
+            row, {"raw": {}}, self.rules, {}, {})
+        self.assertEqual((verdict, rules), (1, "is_owner_true; author_type_owner"))
+        # выключатель в правилах: включено — память снова считается
+        switched_on = dict(self.rules, hard_agent=dict(
+            self.rules["hard_agent"], calltracking_enabled=True))
+        verdict, rules, _ = owner_classifier.classify(
+            row, {"raw": {}}, switched_on, {}, {})
+        self.assertEqual((verdict, rules),
+                         (2, "calltracking_platform; hard_agent_override"))
+
+    def test_type_memory_goes_when_offer_names_an_owner_type(self):
+        # 23.12.2026: оффер на месте и называет собственнический тип — память
+        # user_type_agent снята; тип агентский или оффера нет — память стоит
+        old = {"author_type": "собственник", "is_owner": 1,
+               "verdict_rules": "user_type_agent; calltracking_platform; "
+                                "hard_agent_override"}
+        owner = {"raw": {"isByHomeowner": True, "isCalltrackingEnabled": True,
+                         "user": {"isAgent": False,
+                                  "userType": "realtor_not_commerce"}}}
+        verdict, rules, _ = owner_classifier.classify(old, owner, self.rules,
+                                                      {}, {})
+        self.assertEqual((verdict, rules), (1, "is_by_homeowner_true; "
+                                              "is_owner_true; author_type_owner"))
+        for user_type in ("realtor_based", "realtor", "owner", "", None):
+            offer = dict(owner["raw"], user={"isAgent": False,
+                                             "userType": user_type})
+            verdict, _, _ = owner_classifier.classify(
+                old, {"raw": offer}, self.rules, {}, {})
+            self.assertEqual(verdict, 2, user_type)
+        verdict, rules, _ = owner_classifier.classify(
+            old, {"raw": {}}, self.rules, {}, {})
+        self.assertEqual((verdict, rules),
+                         (2, "user_type_agent; hard_agent_override"))
 
     def test_soft_rules_are_not_remembered(self):
         """Текст может измениться («агент» ушёл) — soft-признак не прилипает."""

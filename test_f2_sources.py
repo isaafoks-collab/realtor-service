@@ -178,7 +178,9 @@ class F2DbCase(unittest.TestCase):
         self.assertEqual(row[0], "+79160000002")
         self.assertEqual(row[1], "social")
         self.assertEqual(row[2], 0)
-        self.assertEqual(row[3], 2)
+        # 23.12.2026: коллтрекинг площадки — не агентский сигнал (ЦИАН
+        # включает его и собственникам); собственник остаётся собственником
+        self.assertEqual(row[3], 1)
 
     def test_source_health_counters(self):
         dedup.record_health(self.conn, {

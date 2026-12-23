@@ -147,7 +147,9 @@ class AcceptanceCase(unittest.TestCase):
         self.assertEqual(self.verdict(OWNER_CIAN)[0], 1, "собственник ЦИАН")
         self.assertEqual(self.verdict(AGENT_CIAN)[0], 2, "агент под флагом собственника")
         self.assertIn("user_is_agent", self.verdict(AGENT_CIAN)[1])
-        self.assertIn("calltracking_platform", self.verdict(AGENT_CIAN)[1])
+        # 23.12.2026: коллтрекинг площадки — не агентский сигнал; агент
+        # здесь только потому, что ЦИАН ставит isAgent=true
+        self.assertNotIn("calltracking_platform", self.verdict(AGENT_CIAN)[1])
         self.assertEqual(self.verdict(OWNER_YANDEX)[0], 1, "OWNER Яндекса")
         self.assertEqual(self.verdict(AGENCY_YANDEX)[0], 2, "AGENCY Яндекса")
         self.assertEqual(self.verdict(ID_ONLY)[0], 1, "только id: бейдж собственника")

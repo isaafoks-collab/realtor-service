@@ -100,18 +100,24 @@ class TestIncidentOdintsovo10(unittest.TestCase):
         self.assertEqual(stats["verdicts"][2], 10)
 
     def test_triggered_rules_are_agent_rules(self):
+        # 23.12.2026 (решение мастера): realtor_not_commerce — тип частных
+        # собственников ЦИАН, коллтрекинг — не агентский сигнал. Десятка
+        # остаётся агентами по флагам площадки: isAgent=true или
+        # isByHomeowner=false (у всех десяти есть хотя бы один).
         for item in self.lots:
             rules = self.rows[item["url"]]["verdict_rules"]
-            self.assertIn("calltracking_platform", rules, item["id"])
             self.assertTrue(
-                "user_is_agent" in rules or "user_type_agent" in rules,
+                "user_is_agent" in rules or "is_by_homeowner_false" in rules,
                 "%s: %s" % (item["id"], rules))
-        # Лоты без isAgent=true всё равно агентские по userType.
+            self.assertNotIn("calltracking_platform", rules, item["id"])
+        # Двое без isAgent=true — агенты потому, что ЦИАН не считает их
+        # собственниками (isByHomeowner=false), а не по типу автора.
         for lid in ("336755425", "336083750"):
             item = next(entry for entry in self.lots if entry["id"] == lid)
             rules = self.rows[item["url"]]["verdict_rules"]
-            self.assertIn("user_type_agent", rules)
+            self.assertIn("is_by_homeowner_false", rules)
             self.assertNotIn("user_is_agent", rules)
+            self.assertNotIn("user_type_agent", rules)
 
 
 class TestVerdictSemantics(unittest.TestCase):
@@ -147,15 +153,27 @@ class TestVerdictSemantics(unittest.TestCase):
         self.assertIn("hard_agent_override", rules)
 
     def test_calltracking_alone_is_not_a_verdict(self):
-        # Явный собственник + calltracking без приёма звонков через площадку:
-        # это soft-сигнал, вердикт остаётся 1, hard-правило не срабатывает.
+        # Коллтрекинг площадки — не агентский сигнал вовсе (23.12.2026: ЦИАН
+        # включает его и собственникам): ни hard, ни soft-веса. Явный
+        # собственник с коллтрекингом — вердикт 1.
         verdict, rules, score = self.classify({
             "author_type": "OWNER", "is_owner": 1, "is_by_homeowner": 1,
-            "is_calltracking_enabled": 1, "phone_is_calltracking": 0,
+            "is_calltracking_enabled": 1, "phone_is_calltracking": 1,
         }, {"isByHomeowner": True, "isCalltrackingEnabled": True})
         self.assertEqual(verdict, 1)
-        self.assertEqual(score, 1)  # soft-вес, но не вердикт
+        self.assertEqual(score, 0)
         self.assertNotIn("calltracking_platform", rules)
+        # Правило можно включить обратно одним флагом в owner_rules.json —
+        # тогда коллтрекинг с приёмом звонков через площадку снова hard.
+        switched_on = dict(self.rules, hard_agent=dict(
+            self.rules["hard_agent"], calltracking_enabled=True))
+        verdict, rules, _ = owner_classifier.classify(
+            {"author_type": "OWNER", "is_owner": 1, "is_by_homeowner": 1,
+             "is_calltracking_enabled": 1, "phone_is_calltracking": 1},
+            {"isByHomeowner": True, "isCalltrackingEnabled": True},
+            switched_on, self.empty_counts, {})
+        self.assertEqual(verdict, 2)
+        self.assertIn("calltracking_platform", rules)
 
     def test_null_homeowner_is_not_explicit_false(self):
         verdict, rules, _ = self.classify({

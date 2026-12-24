@@ -165,20 +165,23 @@ def add(record, path=None):
     return record
 
 
-def beat(cycle=None, cities=None, path=None, root=None, now=None):
+def beat(cycle=None, cities=None, path=None, root=None, now=None, pid=None):
     """Пульс конвейера: файл перезаписывается целиком. cycle — время начала
     идущего прогона (None — конвейер свободен). Без смены состояния пишем не
     чаще раза в MIN_BEAT_SEC: диск VPS медленный, лишние записи ни к чему.
+    pid — чей процесс считать конвейером; по умолчанию этот. Циклы с 24.12.2026
+    идут в дочернем процессе, а в пульсе должен стоять pid родителя.
     Возвращает состояние в файле."""
     target = paths(root)[1] if path is None else path
     moment = time.time() if now is None else now
+    pid = os.getpid() if pid is None else int(pid)
     previous = _read(target)
     if not isinstance(previous, dict):
         previous = {}
     # новый процесс (pid сменился) — новое время старта
     started = (previous.get("started_at")
-               if previous.get("pid") == os.getpid() else None)
-    state = {"pid": os.getpid(), "at": _stamp(moment),
+               if previous.get("pid") == pid else None)
+    state = {"pid": pid, "at": _stamp(moment),
              "started_at": started or _stamp(moment),
              "cycle": cycle, "cities": list(cities or [])}
     same = bool(previous) and all(previous.get(key) == state[key]

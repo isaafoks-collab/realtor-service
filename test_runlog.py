@@ -13,6 +13,7 @@ import os
 import pathlib
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -468,6 +469,15 @@ class RunnerJournalCase(EnvCase):
         self.assertEqual(saved[0]["Немчиновка"], 1540.0)
         self.assertNotIn("cian_collected_at", saved[0])
 
+    def test_idle_tick_does_not_read_the_buffer(self):
+        # 24.12.2026: буфер 141 МБ читался в начале каждого такта, даже когда
+        # ни один город не был «на ход», — на 1 ГБ это гнало машину в своп
+        self.plan(())
+        with mock.patch.object(runner.jsonstore, "load_store") as loader:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(runner.run_cycle({}, self.root))
+        loader.assert_not_called()
+
     def test_crashed_cycle_is_recorded_and_reraised(self):
         self.plan()
 
@@ -546,6 +556,135 @@ class RunnerJournalCase(EnvCase):
             runner.started(self.root)
         self.assertIn("[ОШИБКА] журнал прогонов на сайте не записался",
                       out.getvalue())
+
+
+class SupervisorCase(EnvCase):
+    """Раннер-супервизор (24.12.2026): цикл — дочерний процесс; буфер и пульс
+    только когда есть работа; в пульсе — pid родителя, а не процесса цикла."""
+
+    MOMENT = datetime.datetime(2026, 12, 24, 15, 0, tzinfo=runner.MSK)
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = {"hot": {"cities": ["Одинцово"], "interval_minutes": 10},
+                    "regular": {"cities": [], "interval_minutes": 60},
+                    "moscow": {"cities": [], "interval_minutes": 60},
+                    "night": {"every_minutes": 60}}
+        self.state_path = os.path.join(self.tmp, "runner_state.json")
+        self.saved_state = os.environ.get("REALTOR_RUNNER_STATE")
+        os.environ["REALTOR_RUNNER_STATE"] = self.state_path
+        self.saved = (runner._PARENT_PID, dict(runner._STATE_CACHE))
+        self.enterContext(mock.patch.object(runner, "msk_now", lambda: self.MOMENT))
+
+    def tearDown(self):
+        os.environ.pop("REALTOR_RUNNER_PARENT", None)
+        runner._PARENT_PID, cache = self.saved
+        runner._STATE_CACHE.clear()
+        runner._STATE_CACHE.update(cache)
+        if self.saved_state is None:
+            os.environ.pop("REALTOR_RUNNER_STATE", None)
+        else:
+            os.environ["REALTOR_RUNNER_STATE"] = self.saved_state
+        super().tearDown()
+
+    def write_state(self, **stamps):
+        write_text(pathlib.Path(self.state_path), json.dumps(stamps))
+
+    def test_tick_without_due_cities_spawns_nothing(self):
+        self.write_state(Одинцово=self.MOMENT.timestamp() - 100)        # опрошен 100 с назад
+        with mock.patch.object(runner.subprocess, "run") as spawn:
+            self.assertEqual(runner.run_tick(self.cfg, self.tmp), 0)
+        spawn.assert_not_called()
+
+    def test_tick_with_due_city_spawns_one_cycle_process(self):
+        self.write_state(Одинцово=self.MOMENT.timestamp() - 1200)
+        with mock.patch.object(runner.subprocess, "run",
+                               return_value=mock.Mock(returncode=0)) as spawn:
+            self.assertEqual(runner.run_tick(self.cfg, self.tmp), 0)
+        self.assertEqual(spawn.call_count, 1)
+        args, kwargs = spawn.call_args
+        self.assertEqual(args[0], [sys.executable, os.path.abspath(runner.__file__),
+                                   "цикл"])
+        self.assertEqual(kwargs["cwd"], self.tmp)
+        self.assertEqual(kwargs["env"]["REALTOR_RUNNER_PARENT"], str(os.getpid()))
+
+    def test_failed_cycle_comes_back_as_nonzero_code(self):
+        self.write_state(Одинцово=self.MOMENT.timestamp() - 1200)
+        with mock.patch.object(runner.subprocess, "run",
+                               return_value=mock.Mock(returncode=1)) as spawn:
+            self.assertEqual(runner.run_tick(self.cfg, self.tmp), 1)
+        spawn.assert_called_once()
+
+    def test_parent_reads_fresh_state_not_its_cache(self):
+        # кэш родителя никто не обновляет (состояние пишет процесс цикла)
+        runner._STATE_CACHE[self.state_path] = {"Одинцово": 0}
+        self.write_state(Одинцово=self.MOMENT.timestamp() - 100)
+        self.assertFalse(runner.due_now(self.cfg, self.tmp))
+        self.write_state(Одинцово=self.MOMENT.timestamp() - 1200)
+        self.assertTrue(runner.due_now(self.cfg, self.tmp))
+
+    def test_cycle_process_puts_parent_pid_into_the_heartbeat(self):
+        runner._PARENT_PID = os.getppid()
+        self.enterContext(mock.patch.object(
+            runner, "cycle_plan",
+            lambda cfg, now, last: {"kind": "day", "hot": ["Одинцово"],
+                                    "regular": [], "moscow": [], "intervals": {}}))
+        self.enterContext(mock.patch.object(
+            runner, "collect",
+            lambda cities, data, root, seen, cfg=None, plan=None: (
+                ["Одинцово"], {}, True)))
+        self.enterContext(mock.patch.object(runner, "run_convert", lambda root: True))
+        self.enterContext(mock.patch.object(
+            runner, "queue_new_owners", lambda *args, **kwargs: []))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(runner.run_cycle({}, self.tmp))
+        live = json.loads(read_text(pathlib.Path(self.data, "runner_live.json")))
+        self.assertEqual(live["pid"], os.getppid())
+        self.assertNotEqual(live["pid"], os.getpid())
+        self.assertIsNot(False, runlog.pid_alive(live["pid"]))
+
+    def test_child_body_runs_one_cycle_and_exits_zero(self):
+        # пустой план: ничего не собирает и не читает; pid родителя не разобрался
+        # — в пульсе будет свой (как у тестов и ручного запуска)
+        self.enterContext(mock.patch.object(
+            runner, "cycle_plan",
+            lambda cfg, now, last: {"kind": "day", "hot": [], "regular": [],
+                                    "moscow": [], "intervals": {}}))
+        os.environ["REALTOR_RUNNER_PARENT"] = "не число"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.run_in_child(), 0)
+        self.assertIsNone(runner._PARENT_PID)
+
+    def test_child_body_turns_a_crash_into_exit_code(self):
+        def broken(*args, **kwargs):
+            raise RuntimeError("сеть упала")
+
+        self.enterContext(mock.patch.object(runner, "run_cycle", broken))
+        os.environ["REALTOR_RUNNER_PARENT"] = str(os.getppid())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(runner.run_in_child(), 1)
+        self.assertEqual(runner._PARENT_PID, os.getppid())
+        self.assertIn("[ОШИБКА] цикл: RuntimeError: сеть упала", out.getvalue())
+
+    def test_cycle_command_runs_in_a_real_child_process(self):
+        # настоящий запуск «python runner.py цикл» с пустым конфигом: ничего
+        # не собирает, не читает буфер, выходит с кодом 0
+        config = os.path.join(self.tmp, "config.yaml")
+        write_text(pathlib.Path(config), (
+            "hot:\n  cities: []\n  interval_minutes: 10\n"
+            "regular:\n  cities: []\n  interval_minutes: 60\n"
+            "moscow:\n  cities: []\n  interval_minutes: 60\n"
+            "night:\n  every_minutes: 60\n"))
+        env = dict(os.environ, REALTOR_CONFIG=config, PYTHONUTF8="1",
+                   REALTOR_RUNNER_PARENT=str(os.getpid()))
+        proc = subprocess.run(
+            [sys.executable, os.path.abspath(runner.__file__), "цикл"],
+            cwd=HERE, env=env, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=180)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
+        self.assertFalse(pathlib.Path(self.data, "runner_live.json").exists())
+        self.assertFalse(pathlib.Path(self.data, "run_log.json").exists())
 
 
 class CollectReportCase(unittest.TestCase):

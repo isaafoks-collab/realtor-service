@@ -11,6 +11,12 @@
   пока не собраны города предыдущего (23.12.2026; раньше циклы шли без паузы —
   до 62 конвертаций за ночь, сайт всю ночь был под нагрузкой).
 
+С 24.12.2026 раннер — супервизор: сам он только ждёт такта и запускает каждый
+цикл дочерним процессом (spawn_cycle). Живой процесс, который грузил буфер
+141 МБ и конвертировал базу, на 890 МБ не помещался: после цикла в нём
+оставался ~1 ГБ освобождённых объектов, конвертер выталкивал их в своп, и
+следующая загрузка буфера минутами читала этот мусор обратно.
+
 Сбор: ЦИАН через API поиска (parser_cian.collect_city_api: новейшие по дате
 публикации собственники, дозатор запросов — у API есть лимит с одного IP) +
 Яндекс (collect_cities; капча на IP дата-центра — после сплошной капчи пауза)
@@ -67,6 +73,9 @@ DISK_CHECK_SEC = 3600
 # Журнал прогона на сайте (runlog.Cycle), пока идёт настоящий прогон; иначе
 # None, и log() пишет только в журнал сервера.
 _NOTE_SINK = None
+# pid родителя-супервизора, если этот процесс — цикл (spawn_cycle): в пульсе
+# конвейера должен стоять он, а не короткоживущий процесс цикла.
+_PARENT_PID = None
 
 
 def log(msg):
@@ -426,6 +435,8 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
 def _beat(**kwargs):
     """«Пульс» конвейера для сайта (runlog.beat): pid, старт, идёт ли прогон.
     Ошибка записи — не повод ронять цикл."""
+    if _PARENT_PID:
+        kwargs.setdefault("pid", _PARENT_PID)
     try:
         runlog.beat(**kwargs)
     except Exception as e:  # noqa: BLE001 - журнал сайта второстепенен
@@ -436,6 +447,15 @@ def _beat(**kwargs):
 def run_cycle(cfg, root):
     """Один проход: сбор по расписанию → JSON → конвертация → очередь.
     Каждый настоящий проход — строка в журнале прогонов на сайте (runlog)."""
+    start_iso = datetime.now(timezone.utc).isoformat()
+    plan = cycle_plan(cfg, msk_now(), runner_get_last(root))
+    pacing = plan["kind"] == "night"
+    cities = plan["all"] if pacing else plan["hot"] + plan["regular"] + plan["moscow"]
+    if not cities:
+        return False
+    # Буфер (141 МБ) читаем, только когда есть что делать. До 24.12.2026 он
+    # читался в начале каждого такта — даже когда ни один город не был «на
+    # ход»; на 1 ГБ это каждые 30 секунд загоняло машину в своп.
     data_path = os.path.join(root, "data", "listings.json")
     data = {"listings": {}, "owners": []}
     if os.path.exists(data_path):
@@ -445,22 +465,12 @@ def run_cycle(cfg, root):
             data = {"listings": raw["listings"], "owners": raw.get("owners", [])}
         del raw
     seen = set(data["listings"])
-    start_iso = datetime.now(timezone.utc).isoformat()
-
-    plan = cycle_plan(cfg, msk_now(), runner_get_last(root))
-    # Ночной прогон идёт без разрыва: новый цикл не начинается, пока не собраны
-    # города предыдущего (23.12.2026 — решение мастера; см. collect, pace).
-    pacing = plan["kind"] == "night"
+    # Ночной прогон идёт без разрыва: новый цикл не начинается, пока не
+    # собраны города предыдущего (23.12.2026 — решение мастера; см. collect).
     if pacing:
-        cities = plan["all"]
-        if not cities:
-            return False
         log("[НОЧЬ] полный прогон: %d городов (конвертация — одна на проход)"
             % len(cities))
     else:
-        cities = plan["hot"] + plan["regular"] + plan["moscow"]
-        if not cities:
-            return False
         log("[ДЕНЬ] на ход: %s" % ", ".join(cities))
 
     # Журнал прогона на сайте: замечания из log() и счётчики сбора копятся в
@@ -576,6 +586,59 @@ def check_disk():
         log("[ОШИБКА] проверка диска: %s: %s" % (type(e).__name__, e))
 
 
+def due_now(cfg, root):
+    """Есть ли в этот такт города «на ход». Родитель-супервизор читает
+    состояние с диска: его кэш никто не обновляет — состояние пишет дочерний
+    процесс цикла."""
+    _STATE_CACHE.clear()
+    plan = cycle_plan(cfg, msk_now(), runner_get_last(root))
+    if plan["kind"] == "night":
+        return bool(plan["all"])
+    return bool(plan["hot"] + plan["regular"] + plan["moscow"])
+
+
+def spawn_cycle(root):
+    """Один цикл — в дочернем процессе; родитель только ждёт его конца.
+
+    До 24.12.2026 циклы шли в самом раннере. После каждого в нём оставался
+    ~1 ГБ освобождённых объектов буфера (141 МБ JSON → ~500 МБ в памяти), и на
+    машине с 890 МБ конвертер выталкивал их в своп: следующая загрузка буфера
+    минутами читала этот мусор обратно. Вечером 24.12 цикл без новых лотов
+    длился 8–16 минут, Одинцово опрашивался раз в 15–23 минуты, ввод-вывод был
+    занят на 98 % даже между циклами. Дочерний процесс по выходе возвращает
+    память системе целиком; родитель остаётся в нескольких мегабайтах.
+
+    Возвращает код завершения дочернего процесса: 0 — цикл прошёл или делать
+    было нечего, иначе — цикл упал (запись об этом уже в журнале прогона)."""
+    proc = subprocess.run(
+        [sys.executable, os.path.abspath(__file__), "цикл"], cwd=root,
+        env=dict(os.environ, REALTOR_RUNNER_PARENT=str(os.getpid()),
+                 PYTHONUTF8="1"))
+    return proc.returncode
+
+
+def run_tick(cfg, root):
+    """Такт супервизора: без городов «на ход» ничего не запускаем."""
+    if not due_now(cfg, root):
+        return 0
+    return spawn_cycle(root)
+
+
+def run_in_child():
+    """Тело дочернего процесса: один цикл и выход (код 1 — цикл упал)."""
+    global _PARENT_PID
+    try:
+        _PARENT_PID = int(os.environ.get("REALTOR_RUNNER_PARENT") or 0) or None
+    except ValueError:
+        _PARENT_PID = None
+    try:
+        run_cycle(load_config(), ROOT)
+    except Exception as e:  # H2: любое падение — с контекстом в лог
+        log("[ОШИБКА] цикл: %s: %s" % (type(e).__name__, e))
+        return 1
+    return 0
+
+
 def main():
     cfg = load_config()
     log("Runner стартует; конфиг: %s" % CONFIG_PATH)
@@ -589,7 +652,9 @@ def main():
             check_disk()
             last_disk = time_mod.time()
         try:
-            run_cycle(cfg, ROOT)
+            code = run_tick(cfg, ROOT)
+            if code:
+                log("[ОШИБКА] цикл: дочерний процесс завершился с кодом %s" % code)
         except Exception as e:  # H2: любое падение — с контекстом в лог
             log("[ОШИБКА] цикл: %s: %s" % (type(e).__name__, e))
         # база в git больше не пушится (Фаза 7): listings.db в .gitignore
@@ -599,5 +664,7 @@ def main():
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "метрики":
         summary_metrics()
+    elif len(sys.argv) > 1 and sys.argv[1] == "цикл":
+        sys.exit(run_in_child())
     else:
         main()

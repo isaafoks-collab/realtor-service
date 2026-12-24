@@ -26,6 +26,7 @@ import runner
 HERE = os.path.dirname(os.path.abspath(__file__))
 REGIONS = {"Одинцово": 175578, "Химки": 5044, "Москва": 1, "Подольск": 4935,
            "Мытищи": 175378}
+REAL_FAST_ENTER = runner.fast_enter   # до подмен в стенде (test_failed_fast_enter…)
 
 
 def offer(oid, **extra):
@@ -360,6 +361,14 @@ class TestRunnerCollect(unittest.TestCase):
             return 0, 0, list(targets)
         self.enterContext(mock.patch.object(parser_yandex, "collect_cities", fake_yandex))
 
+        # быстрый вход (24.12.2026): в стендной базе пусто, пишем только в
+        # память — настоящая база в каталоге проекта не трогается
+        self.fast = []
+        self.enterContext(mock.patch.object(
+            runner, "fast_enter",
+            lambda root, data, fresh, log=print: (self.fast.append(sorted(fresh))
+                                                  or len(fresh), 0.5)))
+
     def collect(self, cities, now, pace=False):
         # now — момент (как раньше) или идущие часы (для ночного ожидания)
         clock = now if callable(now) else (lambda: now)
@@ -468,6 +477,32 @@ class TestRunnerCollect(unittest.TestCase):
         self.state = {"cian_regular_last": 10000.0 - 10}
         done, _, _ = self.paced(["Одинцово"])
         self.assertEqual((done, self.sleeps), (["Одинцово"], []))
+
+    def test_new_hot_lots_enter_the_db_before_the_cycle_ends(self):
+        # 24.12.2026: новый лот горячего города пишется в базу сразу после
+        # опроса; лоты обычного города ждут полной конвертации в конце цикла
+        done, _, _ = self.collect(["Подольск", "Одинцово"], now=10000.0)
+        self.assertEqual(done, ["Одинцово", "Подольск"])
+        self.assertEqual(self.fast, [["Одинцово"]])
+
+    def test_hot_city_without_new_lots_does_not_touch_the_db(self):
+        self.enterContext(mock.patch.object(
+            parser_cian, "collect_city_api",
+            lambda sess, city, rid, listings, owners, seen, log=print, **kw: (1, 0)))
+        done, _, _ = self.collect(["Одинцово", "Подольск"], now=10000.0)
+        self.assertEqual(done, ["Одинцово", "Подольск"])
+        self.assertEqual(self.fast, [])
+
+    def test_failed_fast_enter_does_not_break_the_cycle(self):
+        # путь к базе указывает в никуда — ошибка в журнале, цикл идёт дальше
+        logs = []
+        with mock.patch.object(runner, "DB_PATH", "no-such-dir/listings.db"), \
+                mock.patch.object(runner, "fast_enter", REAL_FAST_ENTER), \
+                mock.patch.dict(os.environ, REALTOR_FAST_ENTER="1"), \
+                mock.patch.object(runner, "log", lambda msg: logs.append(msg)):
+            done, _, _ = self.collect(["Одинцово"], now=10000.0)
+        self.assertEqual(done, ["Одинцово"])
+        self.assertTrue(any("быстрый вход" in line for line in logs), logs)
 
 
 class TestRunnerLimits(unittest.TestCase):

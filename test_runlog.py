@@ -514,11 +514,17 @@ class CollectReportCase(unittest.TestCase):
 
         journal = runlog.Cycle("day", ["Одинцово"], 0)
         runner._NOTE_SINK = journal
+        fast = []
+
+        def record(root, data, fresh):
+            fast.append(sorted(fresh))
+            return (len(fresh), 0.5)
         plan = {"kind": "day", "hot": ["Одинцово"], "regular": [],
                 "moscow": [], "intervals": {"hot": 600.0, "moscow": 3600.0,
                                             "regular": 3600.0}}
         try:
             with mock.patch.object(runner, "runner_get_last", lambda root: {}), \
+                    mock.patch.object(runner, "fast_enter", record), \
                     mock.patch.object(parser_cian, "region_id_for",
                                       lambda city, regions=None: REGIONS.get(city)), \
                     mock.patch.object(parser_cian, "api_blocked",
@@ -541,9 +547,13 @@ class CollectReportCase(unittest.TestCase):
             runner._NOTE_SINK = None
         self.assertEqual(journal.report, {
             "cian_waiting": 1,          # ЦИАН по городу не ответил
+            "fast_entered": 0,          # новых лотов горячего города нет
             "yandex": {"cities": 1, "pages": 4, "blocked": 2}})
-        # цикл без журнала — как раньше, без отчёта
-        with contextlib.redirect_stdout(io.StringIO()):
+        # цикл без журнала — как раньше, без отчёта (быстрый вход подменён:
+        # настоящая база в каталоге проекта тестами не трогается)
+        self.assertEqual(fast, [])
+        with mock.patch.object(runner, "fast_enter", record), \
+                contextlib.redirect_stdout(io.StringIO()):
             runner.collect(["Одинцово"], {"listings": {}, "owners": []}, ".",
                            set(), {"hot": {"cities": ["Одинцово"]}, "yandex": {}},
                            plan)

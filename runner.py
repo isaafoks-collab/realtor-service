@@ -14,11 +14,16 @@
 Яндекс (collect_cities; капча на IP дата-центра — после сплошной капчи пауза)
 → data/listings.json → json_to_db.py (заполняет detected_at/published_at).
 Новые собственники (verdict=1) попадают в notify_queue (db_schema).
+Быстрый вход (24.12.2026, блок «Скорость»): новые лоты горячего города
+пишутся в базу сразу после его опроса (fast_enter), полная конвертация в
+конце цикла остаётся сверкой.
 
 Надёжность (H1-H3): ошибка одного города не роняет цикл, каждый выход
 в сеть под таймаутами и повторами, зависший запрос не подвешивает цикл.
 """
+import contextlib
 import gc
+import io
 import json
 import os
 import pathlib
@@ -219,6 +224,42 @@ def git_push_db(root, interval_minutes=15, last_push=None):
     return now_ts
 
 
+def fast_enter(root, data, fresh):
+    """Быстрый вход (24.12.2026, блок «Скорость»): новые лоты горячего города
+    — сразу в базу, не дожидаясь конца цикла.
+
+    Горячий город опрашивается первым, но до базы его лоты доходили только
+    после остальных городов, выгрузки JSON и полной конвертации: Одинцово
+    днём, медиана задержки «публикация → в базе» 29 минут, в пределах 15
+    минут — 8 лотов из 100. Здесь пишутся только новые записи (convert с
+    focus): статистика классификатора считается по всему буферу, поэтому
+    вердикт тот же, что даст полная конвертация в конце цикла, — она остаётся
+    сверкой. fresh — {id: запись} из data["listings"].
+
+    Ошибка быстрого входа не роняет цикл: лоты войдут полной конвертацией.
+    Выключатель — REALTOR_FAST_ENTER=0. Возвращает (записано лотов, секунды).
+    """
+    fresh = fresh or {}
+    if not fresh or os.environ.get("REALTOR_FAST_ENTER") == "0":
+        return 0, 0.0
+    started = time_mod.time()
+    try:
+        import json_to_db
+        conn = sqlite3.connect(os.path.join(root, DB_PATH), timeout=60)
+        try:
+            db_schema.ensure(conn)
+            with contextlib.redirect_stdout(io.StringIO()):
+                summary = json_to_db.convert(conn, data["listings"],
+                                             data.get("owners") or [],
+                                             focus=fresh)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 - быстрая дорожка второстепенна
+        log("[ОШИБКА] быстрый вход: %s: %s" % (type(e).__name__, e))
+        return 0, time_mod.time() - started
+    return summary["new"] + summary["updated"], time_mod.time() - started
+
+
 def cian_order(cities, state, hot):
     """Города в порядке обхода ЦИАН: горячий первым, остальные — от самого
     давно не собиравшегося к свежему (кто не влез в бюджет API, тот и
@@ -282,6 +323,7 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
     listings = data["listings"]
     owners = {str(lid): "" for lid in data["owners"]}
     done, waiting = [], 0
+    entered_total = 0
     last_regular = float(state.get("cian_regular_last") or 0)
     for city in cian_order(cities, state, hot):
         if pace and not is_night(msk_now()):
@@ -303,6 +345,8 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
             log("[НОЧЬ] до следующего обычного города %d с (%s)"
                 % (int(gap_left), city))
             time_mod.sleep(gap_left)
+        was_lids = frozenset(listings) if city in hot else ()
+        was_owners = frozenset(owners) if city in hot else ()
         try:
             result = parser_cian.collect_city_api(sess, city, rid, listings, owners,
                                                   seen, log=log)
@@ -317,6 +361,19 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
         done.append(city)
         if city not in hot:
             last_regular = clock()
+        else:
+            # новые лоты горячего города (впервые увиденные или впервые как
+            # собственник) — в базу сразу, см. fast_enter
+            fresh = {lid: listings[lid] for lid in listings
+                     if lid not in was_lids
+                     or (owners.get(lid) and lid not in was_owners)}
+            if fresh:
+                entered, spent = fast_enter(
+                    root, {"listings": listings, "owners": list(owners)}, fresh)
+                if entered:
+                    log("[БЫСТРО] %s: %d новых лотов сразу в базе (%.1f с)"
+                        % (city, entered, spent))
+                    entered_total += entered
         parser_yandex.pause(2)
     data["owners"] = list(owners)
     if waiting and parser_cian.api_blocked():
@@ -351,6 +408,7 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
         # счётчики сбора — в журнал прогона на сайте (runlog)
         _NOTE_SINK.report.update(
             cian_waiting=waiting,
+            fast_entered=entered_total,
             yandex={"cities": len(targets),
                     "pages": int(stats.get("pages") or 0),
                     "blocked": int(stats.get("blocked") or 0)})

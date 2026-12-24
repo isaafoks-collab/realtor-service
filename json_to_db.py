@@ -130,14 +130,22 @@ def num(v, cast=int):
         return None
 
 
-def convert(conn, listings, owners):
+def convert(conn, listings, owners, focus=None):
     """Загрузка лотов в listings, история цены, пересчёт вердиктов.
 
     Печатает сводку прогоном и возвращает её же словарём.
+
+    focus — подмножество listings (те же объекты записей), которое нужно
+    записать прямо сейчас, не дожидаясь конца цикла: runner.fast_enter, новый
+    лот горячего города идёт в базу сразу после опроса (24.12.2026). Пишутся
+    и пересчитываются только записи focus, а статистика классификатора
+    считается по всему listings — вердикт тот же, что даст полная конвертация
+    в конце цикла. Сводки по всей таблице при focus не считаются.
     """
+    to_write = listings if focus is None else focus
     new_cnt = upd_cnt = own_cnt = ph_cnt = 0
     now_iso = utc_now_iso()
-    for lid, rec in listings.items():
+    for lid, rec in to_write.items():
         rec = rec or {}
         raw = rec.get("raw") or {}
         # ключ строки — канонический адрес (contacts.canonical_url): адрес
@@ -241,7 +249,10 @@ def convert(conn, listings, owners):
     # все строки: данные лота меняются между прогонами («только id» -> полный
     # оффер и обратно), и вердикт по старым данным протухает. Сильные признаки
     # классификатор не забывает, метку человека не трогает.
-    verdict_stats = owner_classifier.run(conn, listings, apply=True)
+    scope = None if focus is None else [
+        listing_url(lid, rec) for lid, rec in to_write.items()]
+    verdict_stats = owner_classifier.run(conn, listings, apply=True,
+                                         only_urls=scope)
     print("verdict: проверено=%d, обновлено=%d (1=%d, 2=%d, -1=%d)" % (
         verdict_stats["total"], verdict_stats["updated"],
         verdict_stats["verdicts"][1], verdict_stats["verdicts"][2],
@@ -249,6 +260,10 @@ def convert(conn, listings, owners):
     if verdict_stats["changes"]:
         print("verdict переходы: " + ", ".join(
             "%s=%d" % item for item in sorted(verdict_stats["changes"].items())))
+    if focus is not None:
+        return {"new": new_cnt, "updated": upd_cnt, "total": None,
+                "owners": None, "price_points": ph_cnt,
+                "verdicts": dict(verdict_stats["verdicts"])}
 
     total = conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0]
     own_total = conn.execute("SELECT COUNT(*) FROM listings WHERE is_owner=1").fetchone()[0]

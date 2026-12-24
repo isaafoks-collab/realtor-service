@@ -171,6 +171,20 @@ LISTINGS_PUBLISHED_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_listings_published_at "
     "ON listings(published_at)"
 )
+# Телефон (24.12.2026): «сколько лотов с этим номером» для классификатора
+# считается по индексу, а не по обходу всей таблицы — быстрый вход горячего
+# города (runner.fast_enter) делает это в каждом цикле.
+LISTINGS_PHONE_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_listings_phone "
+    "ON listings(phone)"
+)
+# Возраст лота (24.12.2026): лента /live отбирает собственников города по
+# времени публикации, а если его нет — по времени обнаружения. Без индекса
+# это обход таблицы (четверть лотов в базе без даты публикации).
+LISTINGS_AGE_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_listings_city_age "
+    "ON listings(city, COALESCE(published_at, detected_at))"
+)
 
 # Инциденты источника (F2): лот-агент дошёл до выдачи собственников, мастер
 # пометил его после звонка (mark_call.py). Счётчики сбора (success/failure)
@@ -360,6 +374,8 @@ def ensure(conn):
     # здесь: ensure открывает перед записью каждый писатель.
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(LISTINGS_PUBLISHED_INDEX_SQL)
+    conn.execute(LISTINGS_PHONE_INDEX_SQL)
+    conn.execute(LISTINGS_AGE_INDEX_SQL)
     conn.commit()
     return True
 

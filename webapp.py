@@ -10,6 +10,8 @@ API:
         &fresh=<часы|all> — окно свежести; без параметра — вся база
     GET /api/status — состояние конвейера и последнего прогона (открыто, числа)
     GET /status — журнал прогонов парсера, тревоги, сводка (по коду доступа)
+    GET /live — лента новых собственников: новые, архив, вторая волна;
+        обновление долгим опросом /api/live (по коду доступа)
 Страница / по умолчанию показывает собственников за последние 48 часов
 (выбор «Свежесть»: 48 часов · 7 суток · 30 суток · всё время).
 
@@ -35,6 +37,7 @@ sys.path.insert(0, ROOT)
 import alerts
 import daily_digest
 import db_schema
+import livefeed
 import runlog
 import watchdog_db
 from owner_classifier import OWNER_SQL
@@ -800,6 +803,7 @@ STATUS_PAGE = """<!doctype html>
 <body>
 <h1>Журнал прогонов парсера</h1>
 <p class="muted">Обновлено @GENERATED@ МСК · <a href="/status">обновить</a> ·
+<a href="/live">лента собственников</a> ·
 <a href="/">поиск лотов</a> · <a href="/app">Mini App</a></p>
 <p class="verdict @STATE_CLASS@">Конвейер: @STATE_TEXT@</p>
 <div class="cards">@CARDS@</div>
@@ -1115,6 +1119,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._status_page(params)
             elif parsed.path == "/api/status":
                 self._api_status()
+            elif parsed.path == "/live":
+                self._live_page(params)
+            elif parsed.path == "/api/live":
+                self._api_live(params)
             elif parsed.path == "/digest":
                 # сводка собственников показывается в журнале прогонов
                 self._send(303, "сводка — на странице журнала прогонов",
@@ -1131,6 +1139,12 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/status":
             try:
                 self._status_login()
+            except Exception as error:  # noqa: BLE001 - отдаём ошибку, а не молчим
+                self._send(500, "ошибка: %s" % error, "text/plain")
+            return
+        if parsed.path == "/live":
+            try:
+                self._login("/live", livefeed.render_login)
             except Exception as error:  # noqa: BLE001 - отдаём ошибку, а не молчим
                 self._send(500, "ошибка: %s" % error, "text/plain")
             return
@@ -1244,6 +1258,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _status_login(self):
         """Вход на /status по коду доступа: форма (code=…) или JSON."""
+        self._login("/status", render_status_login)
+
+    def _login(self, redirect_to, render):
+        """Вход по коду доступа (тот же, что в Mini App): форма или JSON.
+        Успех — cookie сессии и переход на рабочую страницу."""
         payload, as_json = self._read_payload()
         status, body, cookie = self.app.login(
             {"code": str(payload.get("code") or "")}, self._client_ip())
@@ -1252,11 +1271,57 @@ class Handler(BaseHTTPRequestHandler):
                        "application/json", cookie=cookie, no_store=True)
         elif status == 200:
             self._send(303, "вход выполнен", "text/plain", cookie=cookie,
-                       location="/status")
+                       location=redirect_to)
         else:
-            self._send(status, render_status_login(
+            self._send(status, render(
                 str(body.get("error") or "вход не выполнен")),
                 "text/html", no_store=True)
+
+    # --- лента новых собственников (/live) -----------------------------------
+    # Рабочая страница Людмилы (24.12.2026, блок 3): по коду доступа, на ней
+    # телефоны собственников. Обновление — долгий опрос /api/live: сервер
+    # держит запрос, пока в базе не появится новая строка, максимум
+    # LONG_POLL_SEC (меньше proxy_read_timeout nginx).
+
+    def _live_args(self, params):
+        tab = str(params.get("tab") or livefeed.TABS[0]["id"])
+        if tab not in livefeed.TAB_LABELS:
+            tab = livefeed.TABS[0]["id"]
+        city = str(params.get("city") or livefeed.DEFAULT_CITY).strip()[:60] \
+            or livefeed.DEFAULT_CITY
+        return tab, city
+
+    def _live_page(self, params):
+        if self.app.session_from_cookie(self.headers.get("Cookie")) is None:
+            self._send(401, livefeed.render_login(), "text/html", no_store=True)
+            return
+        tab, city = self._live_args(params)
+        self._send(200, livefeed.render_page(
+            livefeed.build(self.db_path, tab=tab, city=city)),
+            "text/html", no_store=True)
+
+    def _api_live(self, params):
+        if self.app.session_from_cookie(self.headers.get("Cookie")) is None:
+            self._send(401, json.dumps({"error": "нужен код доступа"},
+                                       ensure_ascii=False), "application/json",
+                       no_store=True)
+            return
+        tab, city = self._live_args(params)
+        try:
+            since = int(params.get("since") or -1)
+        except ValueError:
+            since = -1
+        deadline = time.time() + livefeed.LONG_POLL_SEC
+        # since — метка, которую клиент уже видел; пока в базе не появилось
+        # новой строки, ждём, проверяя мгновенным MAX(rowid)
+        while since >= 0 and livefeed.version(self.db_path) == since:
+            left = deadline - time.time()
+            if left <= 0:
+                break
+            time.sleep(min(livefeed.POLL_TICK, left))
+        feed = livefeed.build(self.db_path, tab=tab, city=city)
+        self._send(200, json.dumps(feed, ensure_ascii=False),
+                   "application/json", no_store=True)
 
 
 def main(argv=None):

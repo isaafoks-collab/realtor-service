@@ -560,16 +560,24 @@ def verdict_for(listing, source_rows, rec, rules, phone_counts, author_stats):
     return classify(row, rec, rules, phone_counts, author_stats)[:2]
 
 
-def source_rows_of(conn, listing_id=None):
-    """Сырые записи, слитые в лоты: {listing_id: [raw_listings, ...]}."""
+def source_rows_of(conn, listing_id=None, ids=None):
+    """Сырые записи, слитые в лоты: {listing_id: [raw_listings, ...]}.
+
+    ids — только для этих лотов: полный JOIN держит в памяти все сырые
+    офферы базы, быстрому входу горячего города нужны единицы."""
     conn.row_factory = sqlite3.Row
     sources = defaultdict(list)
     sql = ("SELECT ls.listing_id, rl.* FROM listing_sources ls "
            "JOIN raw_listings rl ON rl.source=ls.source "
            " AND rl.source_id=ls.source_id")
-    for row in conn.execute(
-            sql + (" WHERE ls.listing_id=?" if listing_id else ""),
-            (listing_id,) if listing_id else ()):
+    params = ()
+    if listing_id:
+        sql += " WHERE ls.listing_id=?"
+        params = (listing_id,)
+    elif ids:
+        sql += " WHERE ls.listing_id IN (%s)" % ",".join("?" * len(ids))
+        params = list(ids)
+    for row in conn.execute(sql, params):
         sources[row["listing_id"]].append(row)
     return sources
 
@@ -598,14 +606,23 @@ def listing_verdict(conn, listing_id, rules, phone_counts, author_stats,
 # --- Прогон -----------------------------------------------------------------
 
 def run(conn, listings, apply=False, limit=0, city=None, rules=None,
-        only_null=False):
+        only_null=False, only_urls=None):
+    """Пересчёт вердиктов строк таблицы listings.
+
+    only_urls — пересчитать только строки с этими адресами (быстрый вход
+    горячего города: новые лоты пишутся в базу до конца цикла). Статистика
+    авторов всё равно считается по всем переданным записям, поэтому вердикт
+    нового лота тот же, что даст полная конвертация в конце цикла. Пустой
+    список — ни одной строки.
+    """
     rules = rules or load_rules()
     by_url = {}
     for lid, rec in (listings or {}).items():
         by_url[listing_url(lid, rec)] = rec
     author_stats = build_author_stats(listings or {})
     phone_counts = build_phone_counts(conn)
-    sources = source_rows_of(conn)
+    sources = source_rows_of(conn) if only_urls is None else (
+        source_rows_of(conn, ids=only_urls) if only_urls else {})
 
     sql = ("SELECT url, city, source, author_type, is_owner, agent_risk, "
            "is_by_homeowner, is_calltracking_enabled, phone, "
@@ -619,6 +636,12 @@ def run(conn, listings, apply=False, limit=0, city=None, rules=None,
         params.append(city)
     if only_null:
         where.append("verdict IS NULL")
+    if only_urls is not None:
+        if not only_urls:
+            where.append("0")
+        else:
+            where.append("url IN (%s)" % ",".join("?" * len(only_urls)))
+            params += list(only_urls)
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY url"

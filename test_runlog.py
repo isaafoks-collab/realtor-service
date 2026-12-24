@@ -427,6 +427,47 @@ class RunnerJournalCase(EnvCase):
         runner.log("[ОШИБКА] вне прогона")
         self.assertEqual(runlog.load()[-1]["notes"][0]["n"], 1)
 
+    def test_city_time_is_the_poll_moment_not_the_cycle_end(self):
+        # 24.12.2026: метка города — момент опроса. Когда её ставили в конце
+        # цикла, после конвертации, Одинцово ждал свои 10 минут уже после неё
+        # и опрашивался раз в 20–26 минут. Города без времени опроса (собирает
+        # только Яндекс) отмечаются как раньше — концом цикла.
+        self.plan(("Одинцово", "Немчиновка"))
+        saved = []
+        runner.runner_set_last = lambda root, state: saved.append(state)
+        stamps = iter([1000.0, 1540.0])     # опрос; конец конвертации (+9 минут)
+
+        class Moment:
+            def __init__(self, ts):
+                self.ts = ts
+
+            def timestamp(self):
+                return self.ts
+
+            def isoformat(self):
+                return datetime.datetime.fromtimestamp(
+                    self.ts, datetime.timezone.utc).isoformat()
+
+        fake = mock.Mock()
+
+        def fake_now(tz=None):
+            # log() печатает московское время — ему настоящие часы
+            if tz is datetime.timezone.utc:
+                return Moment(next(stamps))
+            return datetime.datetime.now(tz)
+
+        fake.now.side_effect = fake_now
+        runner.collect = lambda cities, data, root, seen, cfg=None, plan=None: (
+            ["Одинцово", "Немчиновка"],
+            {"cian_collected_at": {"Одинцово": 1000.0}}, True)
+        with mock.patch.object(runner, "datetime", fake), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(runner.run_cycle({}, self.root))
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["Одинцово"], 1000.0)
+        self.assertEqual(saved[0]["Немчиновка"], 1540.0)
+        self.assertNotIn("cian_collected_at", saved[0])
+
     def test_crashed_cycle_is_recorded_and_reraised(self):
         self.plan()
 

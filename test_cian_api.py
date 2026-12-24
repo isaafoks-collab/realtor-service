@@ -410,6 +410,34 @@ class TestRunnerCollect(unittest.TestCase):
         self.collect(["Мытищи"], now=10000.0 + 200)
         self.assertEqual(self.api_calls, ["Мытищи"])
 
+    def test_city_time_is_the_moment_of_polling(self):
+        # 24.12.2026: время города — момент опроса, а не конец цикла. Раньше
+        # run_cycle ставил метку после конвертации, и при интервале 10 минут
+        # в конфиге Одинцово опрашивался раз в 20–26 минут.
+        clock = [10000.0]
+
+        def api(sess, city, rid, listings, owners, seen, log=print, **kwargs):
+            self.api_calls.append(city)
+            listings[city] = {"city": city}
+            clock[0] += 300.0        # опрос города «длился» 5 минут
+            return 1, 0
+
+        self.enterContext(mock.patch.object(parser_cian, "collect_city_api", api))
+        done, extra, _ = self.collect(["Подольск", "Одинцово"], lambda: clock[0])
+        self.assertEqual(done, ["Одинцово", "Подольск"])
+        self.assertEqual(extra["cian_collected_at"],
+                         {"Одинцово": 10000.0, "Подольск": 10300.0})
+        self.assertEqual(extra["cian_regular_last"], 10600.0)
+
+    def test_city_that_failed_is_not_stamped(self):
+        # сбойный город в метках не отмечается — ждёт своей попытки
+        def api(sess, city, rid, listings, owners, seen, log=print, **kwargs):
+            return None
+        self.enterContext(mock.patch.object(parser_cian, "collect_city_api", api))
+        done, extra, _ = self.collect(["Одинцово"], now=10000.0)
+        self.assertEqual(done, [])
+        self.assertEqual(extra["cian_collected_at"], {})
+
     def test_hot_city_waits_for_its_interval(self):
         self.state = {"Одинцово": 9700.0, "cian_regular_last": 0.0}
         self.collect(["Одинцово"], now=10000.0)

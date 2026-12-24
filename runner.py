@@ -2,8 +2,10 @@
 """Runner скоростного контура (A1/A2/A4/A5) — бесконечный цикл для VPS.
 
 Расписание (deploy/config.yaml, МСК):
-- Одинцово: каждые 10 минут днём, 07:00–23:00 (с запасом на джиттер —
-  фактические 7–13 минут: свежий собственник виден не позже четверти часа);
+- Одинцово: каждые 10 минут от предыдущего опроса днём, 07:00–23:00 (джиттер
+  ±30 с; цикл длиннее 10 минут отодвигает следующий опрос до своего конца).
+  24.12.2026: метка «когда опрашивали» перенесена с конца цикла (после
+  конвертации) на момент опроса — раньше фактический интервал был 20–26 минут;
 - Москва и прочие города МО: раз в час, по одному городу за цикл;
 - ночью (23:00–07:00): полный прогон всех городов, и новый цикл не начинается,
   пока не собраны города предыдущего (23.12.2026; раньше циклы шли без паузы —
@@ -323,6 +325,7 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
     listings = data["listings"]
     owners = {str(lid): "" for lid in data["owners"]}
     done, waiting = [], 0
+    collected_at = {}
     entered_total = 0
     last_regular = float(state.get("cian_regular_last") or 0)
     for city in cian_order(cities, state, hot):
@@ -347,6 +350,7 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
             time_mod.sleep(gap_left)
         was_lids = frozenset(listings) if city in hot else ()
         was_owners = frozenset(owners) if city in hot else ()
+        polled_at = clock()
         try:
             result = parser_cian.collect_city_api(sess, city, rid, listings, owners,
                                                   seen, log=log)
@@ -359,6 +363,8 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
                 break
             continue
         done.append(city)
+        # время города — момент опроса, а не конец цикла (см. run_cycle)
+        collected_at[city] = polled_at
         if city not in hot:
             last_regular = clock()
         else:
@@ -412,7 +418,8 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
             yandex={"cities": len(targets),
                     "pages": int(stats.get("pages") or 0),
                     "blocked": int(stats.get("blocked") or 0)})
-    return done, {"cian_regular_last": last_regular, "yandex": stamps,
+    return done, {"cian_regular_last": last_regular,
+                  "cian_collected_at": collected_at, "yandex": stamps,
                   "yandex_block_until": block_until, "yandex_stats": stats_total}, ran
 
 
@@ -488,8 +495,13 @@ def run_cycle(cfg, root):
 
         now_ts = datetime.now(timezone.utc).timestamp()
         new_last = dict(runner_get_last(root))
+        # Время города — момент его опроса, а не конец цикла. Раньше метка
+        # ставилась здесь, после конвертации, и горячий город ждал свой
+        # интервал уже после неё: при интервале 10 минут в конфиге Одинцово
+        # опрашивался раз в 20–26 минут (журнал 24.12.2026).
+        collected_at = extra.pop("cian_collected_at", {})
         for c in collected:
-            new_last[c] = now_ts
+            new_last[c] = collected_at.get(c, now_ts)
         new_last.update(extra)
         runner_set_last(root, new_last)
         return True

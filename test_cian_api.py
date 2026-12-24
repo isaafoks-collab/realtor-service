@@ -354,10 +354,13 @@ class TestRunnerCollect(unittest.TestCase):
             return 1, 0
         self.enterContext(mock.patch.object(parser_cian, "collect_city_api", fake_api))
 
-        def fake_yandex(targets, data, log=print, stats=None):
+        def fake_yandex(targets, data, log=print, stats=None, attempted=None):
             self.yandex_calls.append(list(targets))
             if stats is not None:
                 stats["blocked"] = 2
+            # обход дошёл только до первого города (остальные — капча подряд)
+            if attempted is not None:
+                attempted.extend(targets[:1])
             return 0, 0, list(targets)
         self.enterContext(mock.patch.object(parser_yandex, "collect_cities", fake_yandex))
 
@@ -448,6 +451,13 @@ class TestRunnerCollect(unittest.TestCase):
         self.assertEqual(self.api_calls, ["Одинцово"])   # без региона в ЦИАН не ходим
         self.assertIn("Немчиновка", done)
         self.assertEqual(self.yandex_calls, [["Немчиновка", "Одинцово"]])
+
+    def test_yandex_stamp_goes_only_to_cities_the_walk_reached(self):
+        # 24.12.2026: обход обрывается после серии капч — неопробованные города
+        # остаются «на ход» без метки, их очередь придёт в следующем обходе
+        done, extra, _ = self.collect(["Немчиновка", "Одинцово"], now=10000.0)
+        self.assertEqual(self.yandex_calls, [["Немчиновка", "Одинцово"]])
+        self.assertEqual(extra["yandex"], {"Немчиновка": 10000.0})
 
     def test_api_pause_stops_other_cities(self):
         def fake_api(sess, city, rid, listings, owners, seen, log=print, **kwargs):

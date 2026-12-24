@@ -14,6 +14,10 @@ CAT_MAP = {"OWNER": (True, 0), "AGENT": (False, 2),
 # rgid Москвы в гео-словаре Яндекса (на любой странице — geo.rgidMsk): у
 # московского объявления location.populatedRgid равен ему.
 MSK_RGID = 587795
+# Столько капч подряд — повод закончить обход: с IP дата-центра Яндекс
+# пропускает ~2 страницы из ста (23.12.2026: 32 страницы против 1742 капч за
+# сутки), и хождение по остальным городам только задерживает цикл.
+CAPTCHA_STREAK = 4
 
 MAJOR_SLUGS = {
     "Москва": "moskva", "Санкт-Петербург": "sankt-peterburg",
@@ -201,15 +205,21 @@ def offer_is_moscow(o, rec, city, msk_rgid=MSK_RGID):
                 or geo.foreign_moscow(rec.get("address") or "", city))
 
 
-def collect_cities(targets, data, log=print, stats=None):
+def collect_cities(targets, data, log=print, stats=None, attempted=None):
     """Сбор по городам. stats (по желанию) — счётчики для статуса: «pages» —
-    успешных страниц, «blocked» — капч, «skipped» — сетевых и HTTP-сбоев."""
+    успешных страниц, «blocked» — капч, «skipped» — сетевых и HTTP-сбоев.
+    attempted (по желанию) — список: в него дописывается каждый город, до
+    которого обход дошёл (раннер ставит метку времени только таким).
+    После CAPTCHA_STREAK_CAPTCHAS капч подряд обход прекращается."""
     total, owners, blocked = 0, 0, []
     if stats is None:
         stats = {}
+    streak = 0
     for city in targets:
         slug = slug_for(city)
         for tag, suffix in (("обычные", ""), ("без-посредников", "bez-posrednikov/")):
+            if attempted is not None and (not attempted or attempted[-1] != city):
+                attempted.append(city)
             url = "https://realty.yandex.ru/%s/kupit/kvartira/%s?sort=DATE_DESC" % (slug, suffix)
             r, skip = None, False
             for attempt in (1, 2):
@@ -242,7 +252,17 @@ def collect_cities(targets, data, log=print, stats=None):
                 if city not in blocked:
                     blocked.append(city)
                 pause(6)
+                # Капча стоит на IP дата-центра: если она идёт подряд, остальные
+                # города в этом обходе ждут того же (24.12.2026: обход всех
+                # городов по две капчи длился до 15 минут и задерживал опрос
+                # горячего города). Неопробованные города остаются «на ход».
+                streak += 1
+                if streak >= CAPTCHA_STREAK:
+                    log("[БЛОК] Яндекс: капча на %d страницах подряд — обход "
+                        "закончен, остальные города ждут следующего" % streak)
+                    return total, owners, blocked
                 continue
+            streak = 0
             root = parse_root(r.text)
             reason = page_is_foreign(root, city, getattr(r, "url", ""))
             if reason:

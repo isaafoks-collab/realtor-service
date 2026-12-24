@@ -686,6 +686,85 @@ class SupervisorCase(EnvCase):
         self.assertFalse(pathlib.Path(self.data, "runner_live.json").exists())
         self.assertFalse(pathlib.Path(self.data, "run_log.json").exists())
 
+    # --- ожидание горячего города (hot_wait) --------------------------------
+
+    def wait_for(self, stamp, plan=None, kind="day"):
+        plan = plan if plan is not None else {
+            "kind": kind, "hot": [], "regular": [], "moscow": [], "intervals": {}}
+        return runner.hot_wait(self.cfg, self.MOMENT, {"Одинцово": stamp}, plan)
+
+    def test_no_wait_when_the_hot_poll_is_far_ahead(self):
+        self.assertEqual(self.wait_for(self.MOMENT.timestamp() - 300), (0.0, []))
+
+    def test_no_wait_when_hot_city_is_already_in_the_plan(self):
+        plan = {"kind": "day", "hot": ["Одинцово"], "regular": [], "moscow": [],
+                "intervals": {}}
+        self.assertEqual(
+            self.wait_for(self.MOMENT.timestamp() - 500, plan=plan), (0.0, []))
+
+    def test_night_plan_never_waits(self):
+        self.assertEqual(
+            self.wait_for(self.MOMENT.timestamp() - 500, plan={"kind": "night",
+                                                              "all": [], "interval": 3600.0}),
+            (0.0, []))
+
+    def test_waits_when_the_hot_poll_is_within_four_minutes(self):
+        wait, cities = self.wait_for(self.MOMENT.timestamp() - 480)
+        self.assertEqual(cities, ["Одинцово"])
+        self.assertTrue(121 <= wait <= 126, wait)            # 120 с + 1–6 с запаса
+
+    def test_wait_covers_the_jitter_zone(self):
+        # срок прошёл, но джиттер ещё может держать город вне плана
+        wait, cities = self.wait_for(self.MOMENT.timestamp() - 615)
+        self.assertEqual(cities, ["Одинцово"])
+        self.assertTrue(1 <= wait <= 6, wait)
+        self.assertEqual(self.wait_for(self.MOMENT.timestamp() - 700), (0.0, []))
+
+    def test_city_never_polled_is_not_waited_for(self):
+        self.assertEqual(runner.hot_wait(self.cfg, self.MOMENT, {}, {
+            "kind": "day", "hot": [], "regular": [], "moscow": [], "intervals": {}}),
+            (0.0, []))
+
+    def stub_cycle(self):
+        polled, sleeps = [], []
+        self.enterContext(mock.patch.object(
+            runner, "collect",
+            lambda cities, data, root, seen, cfg=None, plan=None: (
+                polled.append(list(cities)) or (list(cities), {}, True))))
+        self.enterContext(mock.patch.object(runner, "run_convert", lambda root: True))
+        self.enterContext(mock.patch.object(
+            runner, "queue_new_owners", lambda *args, **kwargs: []))
+        self.enterContext(mock.patch.object(
+            runner.time_mod, "sleep", lambda seconds: sleeps.append(seconds)))
+        return polled, sleeps
+
+    def test_tick_counts_as_work_when_the_hot_poll_is_close(self):
+        self.write_state(Одинцово=self.MOMENT.timestamp() - 480)
+        with mock.patch.object(runner.subprocess, "run") as spawn:
+            self.assertTrue(runner.due_now(self.cfg, self.tmp))
+        spawn.assert_not_called()
+
+    def test_cycle_waits_for_the_hot_city_and_polls_it(self):
+        # 24.12.2026: цикл, начатый за пару минут до срока опроса, шёл с
+        # конвертацией 4–6 минут и отодвигал опрос; теперь такт дожидается
+        self.write_state(Одинцово=self.MOMENT.timestamp() - 480)
+        polled, sleeps = self.stub_cycle()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertTrue(runner.run_cycle(self.cfg, self.tmp))
+        self.assertEqual(len(sleeps), 1)
+        self.assertTrue(120 <= sleeps[0] <= 126, sleeps)
+        self.assertEqual(polled, [["Одинцово"]])
+        self.assertIn("[ДЕНЬ] жду Одинцово: до опроса", out.getvalue())
+
+    def test_cycle_does_not_wait_when_nothing_is_close(self):
+        self.write_state(Одинцово=self.MOMENT.timestamp() - 1200)
+        polled, sleeps = self.stub_cycle()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(runner.run_cycle(self.cfg, self.tmp))
+        self.assertEqual(sleeps, [])                       # город и так «на ход»
+        self.assertEqual(polled, [["Одинцово"]])
+
 
 class CollectReportCase(unittest.TestCase):
     def test_collect_reports_counters_to_the_journal(self):
@@ -717,7 +796,8 @@ class CollectReportCase(unittest.TestCase):
                                       lambda *a, **k: None), \
                     mock.patch.object(parser_cian, "UA", "test"), \
                     mock.patch.object(parser_yandex, "collect_cities",
-                                      lambda targets, data, log=print, stats=None:
+                                      lambda targets, data, log=print, stats=None,
+                                      attempted=None:
                                       stats.update(pages=4, blocked=2) or (0, 0, [])):
                 with contextlib.redirect_stdout(io.StringIO()):
                     runner.collect(["Одинцово"], {"listings": {}, "owners": []},

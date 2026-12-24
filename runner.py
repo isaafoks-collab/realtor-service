@@ -66,6 +66,9 @@ YANDEX_BLOCK_MINUTES = 15
 # Предел конвертации, секунды: обычно она занимает 3–8 минут, а под нагрузкой
 # деплоя не уложилась в 900 — цикл упал по таймауту (17.12.2026).
 CONVERT_TIMEOUT = 1800
+# Горячему городу до опроса не больше стольких секунд — такт пережидает его и
+# цикл начинается уже с городом (24.12.2026).
+HOT_LEAD_SEC = 240.0
 # Диск проверяется раз в час: с порога alerts.DISK_THRESHOLD_PCT — тревога в
 # ленту сайта (17.12.2026: журнал без лимита съел 773 МБ, проверки не было).
 DISK_CHECK_SEC = 3600
@@ -406,9 +409,13 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
     targets = yandex_targets(cities, stamps, clock(), yandex_interval, limits, block_until)
     ran = bool(targets)
     stats = {}
+    # метка времени — только городам, до которых обход дошёл: после CAPTCHA_STREAK
+    # капч подряд он обрывается, остальные остаются «на ход»
+    attempted = []
     if targets:
-        parser_yandex.collect_cities(targets, data, log=log, stats=stats)
-        for city in targets:
+        parser_yandex.collect_cities(targets, data, log=log, stats=stats,
+                                     attempted=attempted)
+        for city in attempted:
             stamps[city] = clock()
         for key, value in stats.items():
             stats_total[key] = stats_total.get(key, 0) + value
@@ -444,11 +451,42 @@ def _beat(**kwargs):
             % (type(e).__name__, e))
 
 
+def hot_wait(cfg, now, last_runs, plan):
+    """(сколько секунд ждать до цикла, города ради которых) — ради горячего
+    города, которому до опроса осталось немного. Цикл с конвертацией длится
+    минуты, и цикл, начатый без горячего города незадолго до его срока,
+    отодвигал опрос на свою длину (24.12.2026: 13–15 минут вместо 10)."""
+    hot_cfg = cfg.get("hot") or {}
+    if plan["kind"] != "day" or plan.get("hot"):
+        return 0.0, []
+    interval = float(hot_cfg.get("interval_minutes") or 10) * 60.0
+    waits = []
+    for city in hot_cfg.get("cities") or []:
+        stamp = last_runs.get(city)
+        if stamp is None:
+            continue          # ещё не опрашивали — он и так «на ход»
+        left = float(stamp) + interval - now.timestamp()
+        if -30.0 <= left <= HOT_LEAD_SEC:
+            waits.append((max(left, 0.0) + random.uniform(1.0, 6.0), city))
+    if not waits:
+        return 0.0, []
+    wait = min(item[0] for item in waits)
+    return wait, [city for seconds, city in waits if seconds <= wait + 6.0]
+
+
 def run_cycle(cfg, root):
     """Один проход: сбор по расписанию → JSON → конвертация → очередь.
     Каждый настоящий проход — строка в журнале прогонов на сайте (runlog)."""
     start_iso = datetime.now(timezone.utc).isoformat()
     plan = cycle_plan(cfg, msk_now(), runner_get_last(root))
+    wait, waiting = hot_wait(cfg, msk_now(), runner_get_last(root), plan)
+    if wait:
+        log("[ДЕНЬ] жду %s: до опроса %.0f с" % (", ".join(waiting), wait))
+        time_mod.sleep(wait)
+        plan = cycle_plan(cfg, msk_now(), runner_get_last(root))
+        if plan["kind"] == "day":
+            # дождались — опрашиваем вне зависимости от нового джиттера
+            plan["hot"] = list(dict.fromkeys(plan["hot"] + waiting))
     pacing = plan["kind"] == "night"
     cities = plan["all"] if pacing else plan["hot"] + plan["regular"] + plan["moscow"]
     if not cities:
@@ -587,14 +625,17 @@ def check_disk():
 
 
 def due_now(cfg, root):
-    """Есть ли в этот такт города «на ход». Родитель-супервизор читает
-    состояние с диска: его кэш никто не обновляет — состояние пишет дочерний
-    процесс цикла."""
+    """Есть ли в этот такт работа: города «на ход» или горячий город, до
+    опроса которого осталось не больше HOT_LEAD_SEC (тогда процесс цикла
+    дожидается его сам). Родитель-супервизор читает состояние с диска: его
+    кэш никто не обновляет — состояние пишет дочерний процесс цикла."""
     _STATE_CACHE.clear()
-    plan = cycle_plan(cfg, msk_now(), runner_get_last(root))
+    last = runner_get_last(root)
+    plan = cycle_plan(cfg, msk_now(), last)
     if plan["kind"] == "night":
         return bool(plan["all"])
-    return bool(plan["hot"] + plan["regular"] + plan["moscow"])
+    return bool(plan["hot"] + plan["regular"] + plan["moscow"]) or \
+        bool(hot_wait(cfg, msk_now(), last, plan)[0])
 
 
 def spawn_cycle(root):

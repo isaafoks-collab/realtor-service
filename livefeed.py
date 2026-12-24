@@ -130,6 +130,18 @@ def tel_href(phone):
     return "tel:" + digits if digits else ""
 
 
+def short_address(address, city):
+    """«Россия, Московская область, Одинцово, ул. Можайская, 7» → «ул. Можайская, 7»:
+    в ленте город и так известен, длинный префикс съедает строку."""
+    text = str(address or "").strip()
+    for prefix in ("Россия, Московская область, %s, " % city,
+                   "Московская область, %s, " % city, "%s, " % city,
+                   "Россия, Московская область, ", "Россия, "):
+        if text.startswith(prefix):
+            return text[len(prefix):]
+    return text
+
+
 def tab_of(name):
     for tab in TABS:
         if tab["id"] == name:
@@ -206,7 +218,7 @@ def _item(row, shared, median, drop, now):
         "total_area": lot["total_area"],
         "floor_number": lot.get("floor_number"),
         "floors_count": lot.get("floors_count"),
-        "address": lot.get("address") or "",
+        "address": short_address(lot.get("address"), lot["city"]),
         "phone": lot.get("phone") or "",
         "tel": tel_href(lot.get("phone")),
         "published_at": lot["published_at"],

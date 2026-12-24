@@ -163,6 +163,16 @@ class FeedCase(unittest.TestCase):
         insert(self.conn, lot(17), 1, phone="+79990000018")
         self.assertGreater(livefeed.version(self.db), before)
 
+    def test_address_is_shortened_to_the_street(self):
+        self.assertEqual(livefeed.short_address(
+            "Россия, Московская область, Одинцово, Северная улица, 5к4", "Одинцово"),
+            "Северная улица, 5к4")
+        self.assertEqual(livefeed.short_address("Химки, ул. Ленина, 3", "Химки"),
+                         "ул. Ленина, 3")
+        self.assertEqual(livefeed.short_address("ул. Молодёжная, 8", "Одинцово"),
+                         "ул. Молодёжная, 8")
+        self.assertEqual(livefeed.short_address(None, "Одинцово"), "")
+
     def test_tel_link_keeps_plus_seven_and_digits(self):
         self.assertEqual(livefeed.tel_href("+79991234567"), "tel:+79991234567")
         self.assertEqual(livefeed.tel_href("8 (999) 123-45-67"), "tel:+79991234567")

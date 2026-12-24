@@ -36,6 +36,10 @@ on:
       - "mark_call.py"
       - "miniapp.py"
       - "webapp.py"
+      # блок 3 (24.12.2026): лента /live, индикатор чистоты лота, скоринг
+      - "livefeed.py"
+      - "lotquality.py"
+      - "scoring.py"
       # План B: связка заявки собственника с лотом
       - "lead_link.py"
       - "daily_digest.py"

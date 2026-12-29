@@ -8,6 +8,7 @@
 Запуск: python -m unittest test_livefeed"""
 import datetime
 import http.client
+import json
 import os
 import shutil
 import sqlite3
@@ -26,6 +27,7 @@ import db_schema
 import livefeed
 import localclient
 import miniapp
+import rosreestr
 import scoring
 import webapp
 
@@ -213,6 +215,86 @@ def scoring_reset():
     scoring.reset_cache()
 
 
+# --- «Проверить объект» (блок 4.3 и 4.5): карточка Росреестра в лоте -----------
+
+FLAT_OPTIONS = {"area": 83.7, "cad_number": "50:20:0070227:11136", "cost_value": 8730135.99,
+                "cost_index": 104302.7, "common_data_status": "Учтенный",
+                "floor": ["11/Этаж"], "params_type": "Квартира", "purpose": "Жилое",
+                "ownership_type": "Частная", "parent_cad_number": "50:20:0070227:10894",
+                "registration_date": "2016-11-03T00:00:00Z", "cancel_date": None,
+                "readable_address": "Московская область, г. Одинцово, ул. Триумфальная, д. 10, кв. 50"}
+FLAT_CARD = rosreestr.parse_premise(FLAT_OPTIONS)
+HOUSE_CARD = {"kind": "building", "cadnum": "50:20:0070227:10894", "floors": "19",
+              "year": "2016", "materials": "Смешанные", "purpose": "Многоквартирный дом",
+              "cost_value": 2909417285.99, "cost_index": 101343.41, "address": "д. 10"}
+CHECKED = "2026-12-29T19:10:00+00:00"
+
+
+def checked(premise=FLAT_CARD, building=HOUSE_CARD, declared=83.7, floor=11, note=""):
+    return {"premise": premise, "building": building, "candidates": [], "source": "nspd",
+            "note": note, "checked_at": CHECKED,
+            "area": rosreestr.area_check(declared, (premise or {}).get("area")),
+            "floor": rosreestr.compare(floor, rosreestr.floor_of((premise or {}).get("floor")))}
+
+
+class ObjectCardCase(unittest.TestCase):
+    def test_card_has_the_button_and_a_slot_for_the_panel(self):
+        item = {"url": "https://www.cian.ru/sale/flat/1/", "total_area": 50, "price": 5e6,
+                "rooms": "2-комн.", "source": "cian", "tel": "", "quality": {
+                    "status": "clean", "label": "чистый", "reason": "телефон уникален"},
+                "score": {"price_m2": 100000, "freshness": 10, "price": 10, "offer": 10,
+                          "penalty": 0, "label": "горячий", "points": 80},
+                "price_drop": None, "latency_min": None, "published_msk": "", "age_hours": 2,
+                "seen_ago": "только что", "address": "ул. Можайская, 7", "floor_number": 3,
+                "floors_count": 9, "description_short": ""}
+        page = livefeed.card_html(item)
+        self.assertIn('<button type="button" class="objcheck">Проверить объект</button>', page)
+        self.assertIn('<div class="object-slot"></div>', page)
+        self.assertIn("'/api/object-check'", livefeed.LIVE_SCRIPT)
+        self.assertIn("restoreChecks()", livefeed.LIVE_SCRIPT)
+        self.assertIn(".object .flag", livefeed.LIVE_STYLE)
+
+    def test_panel_shows_data_flags_and_the_honest_line(self):
+        page = livefeed.object_card_html(checked(declared=50.0, floor=3))
+        self.assertIn("50:20:0070227:11136", page)
+        self.assertIn("83.7 м²", page)
+        self.assertIn("8 730 136 ₽", page)
+        self.assertIn("Несовпадение площади: в объявлении 50 м², по ЕГРН 83.7 м² (+33.7 м²)", page)
+        self.assertIn("Этаж не совпадает: в объявлении 3, по ЕГРН 11", page)
+        self.assertIn("Дом, кадастровый №</dt><dd>50:20:0070227:10894", page)
+        self.assertIn("19 эт., 2016 г., Смешанные, Многоквартирный дом", page)
+        self.assertIn("29.12 22:10 МСК", page)
+        self.assertIn("только в выписке ЕГРН", page)
+        self.assertIn("Домклик", page)
+        self.assertNotIn("Несовпадение площади", livefeed.object_card_html(checked()))
+
+    def test_panel_escapes_service_text(self):
+        bad = dict(FLAT_CARD, cadnum="<script>x</script>", status="<b>&")
+        page = livefeed.object_card_html(checked(premise=bad, note="<img src=x onerror=1>"))
+        self.assertNotIn("<script>", page)
+        self.assertNotIn("<img", page)
+        self.assertNotIn("<b>&", page)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertIn("&lt;img src=x onerror=1&gt;", page)
+
+    def test_panel_without_premise(self):
+        numbers = livefeed.object_card_html({"premise": None, "building": None, "source": "lk",
+                                             "note": "НСПД не нашёл квартиру 51 по этому адресу",
+                                             "checked_at": CHECKED, "area": {"status": "unknown"},
+                                             "candidates": [{"cadnum": "50:20:0070227:1"},
+                                                            {"cadnum": "<i>"}]})
+        self.assertIn("Кадастровые номера по этому адресу", numbers)
+        self.assertIn("<li>50:20:0070227:1</li>", numbers)
+        self.assertIn("&lt;i&gt;", numbers)
+        empty = livefeed.object_card_html({"premise": None, "building": None, "candidates": [],
+                                           "checked_at": CHECKED, "note": ""})
+        self.assertIn("Росреестр не нашёл объект по этому адресу", empty)
+        house_only = livefeed.object_card_html(checked(premise=None))
+        self.assertIn("Дом, кадастровый №", house_only)
+        self.assertNotIn("Площадь по ЕГРН", house_only)
+        self.assertNotIn("flag", house_only)
+
+
 class HttpCase(unittest.TestCase):
     """Сервер: вход по коду доступа, страница и долгий опрос."""
 
@@ -272,6 +354,19 @@ class HttpCase(unittest.TestCase):
     def get(self, path, auth=True, timeout=10):
         headers = {"Cookie": self.cookie} if auth else {}
         return localclient.request(self.port, path, headers=headers, timeout=timeout)
+
+    def post_json(self, path, payload, auth=True, timeout=10):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        try:
+            headers = {"Content-Type": "application/json"}
+            if auth:
+                headers["Cookie"] = self.cookie
+            conn.request("POST", path, body=json.dumps(payload).encode("utf-8"),
+                         headers=headers)
+            response = conn.getresponse()
+            return response.status, json.loads(response.read().decode("utf-8"))
+        finally:
+            conn.close()
 
     def test_page_and_api_need_the_code(self):
         page = self.get("/live", auth=False)
@@ -343,6 +438,68 @@ class HttpCase(unittest.TestCase):
         with mock.patch.object(livefeed, "LONG_POLL_SEC", 30.0):
             self.get("/api/live?since=oops", timeout=5)
         self.assertLess(time.time() - started, 3.0)
+
+    # --- «Проверить объект»: адрес и площадь лота — из базы, данные — из
+    # Росреестра (здесь — подменённого), ответ рендерит сервер
+
+    def object_services(self, calls):
+        def nspd(query):
+            calls.append(query)
+            if query.endswith(", кв. 50"):
+                return [{"category": 37163, "options": FLAT_OPTIONS}]
+            if query == HOUSE_CARD["cadnum"] or query.endswith("ул. Можайская, 7"):
+                return [{"category": 36369, "options": {
+                    "cad_num": HOUSE_CARD["cadnum"], "floors": "19", "year_commisioning": "2016",
+                    "materials": "Смешанные", "purpose": "Многоквартирный дом",
+                    "cost_value": 2909417285.99}}]
+            return []
+
+        return nspd, mock.Mock(return_value=[])
+
+    def test_object_check_needs_the_code_and_a_known_lot(self):
+        status, body = self.post_json("/api/object-check", {"url": self.url}, auth=False)
+        self.assertEqual((status, body), (401, {"error": "нужен код доступа"}))
+        status, body = self.post_json("/api/object-check", {"url": lot(777), "flat": "50"})
+        self.assertEqual(status, 404)
+        self.assertIn("не найден", body["error"])
+        status, body = self.post_json("/api/object-check", {"url": "", "flat": "50"})
+        self.assertEqual(status, 422)
+
+    def test_object_check_returns_the_card_and_caches_it(self):
+        calls = []
+        nspd, lk = self.object_services(calls)
+        with mock.patch.object(rosreestr, "nspd_features", nspd), \
+                mock.patch.object(rosreestr, "lk_matches", lk):
+            status, body = self.post_json("/api/object-check", {"url": self.url, "flat": "50"})
+            self.assertEqual(status, 200)
+            self.assertEqual(calls, ["Одинцово, ул. Можайская, 7, кв. 50", HOUSE_CARD["cadnum"]])
+            self.assertIn("50:20:0070227:11136", body["html"])
+            # в объявлении лота 50 м² и 3-й этаж — карточка показывает расхождение
+            self.assertIn("Несовпадение площади", body["html"])
+            self.assertIn("Этаж не совпадает", body["html"])
+            self.assertEqual(body["result"]["area"]["status"], "mismatch")
+            self.assertEqual(body["result"]["floor"]["status"], "mismatch")
+            status, again = self.post_json("/api/object-check", {"url": self.url, "flat": "50"})
+            self.assertEqual((status, again["html"]), (200, body["html"]))
+            self.assertEqual(len(calls), 2)            # второй раз — из кэша
+            status, _ = self.post_json(
+                "/api/object-check", {"url": self.url, "flat": "50", "refresh": True})
+            self.assertEqual((status, len(calls)), (200, 4))
+            status, house = self.post_json("/api/object-check", {"url": self.url})
+            self.assertEqual(status, 200)
+            self.assertIn("Дом, кадастровый №", house["html"])
+            self.assertNotIn("Площадь по ЕГРН", house["html"])
+        lk.assert_not_called()
+
+    def test_object_check_of_a_lot_without_address(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            insert(conn, lot(30), 1, phone="+79990000030", address="", now=self.now)
+        finally:
+            conn.close()
+        status, body = self.post_json("/api/object-check", {"url": lot(30), "flat": "5"})
+        self.assertEqual(status, 422)
+        self.assertIn("нет адреса", body["error"])
 
 
 if __name__ == "__main__":

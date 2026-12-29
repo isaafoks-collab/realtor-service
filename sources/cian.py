@@ -4,6 +4,7 @@
 Сеть и разбор HTML/API остаются в parser_cian.py; здесь только
 преобразование оффера в общий RawListing.
 """
+import os
 from datetime import datetime, timezone
 
 import parser_cian
@@ -94,6 +95,8 @@ def fetch(city, fetcher=None):
         offers = fetcher(city)
         owners = set()
     else:
+        # пауза после капчи — общая с конвейером: файл состояния дозатора
+        parser_cian.set_api_state_file(os.path.join("data", "cian_api_state.json"))
         sess = parser_cian.session()
         sess.headers.update(parser_cian.BASE_HEADERS)
         owners = set()

@@ -371,6 +371,20 @@ class TestFetchApi(NoPause):
         self.assertEqual(parser_cian.api_wait(self.now), 0.0)
         self.assertEqual(self.fetch(FakeSession([response(200, {"data": {}})])), [])
 
+    def test_standalone_run_shares_the_limiter_file(self):
+        """Одиночный запуск (утренний разбор без раннера, руки) — тот же файл."""
+        with mock.patch.object(parser_cian, "set_api_state_file") as setter, \
+                mock.patch.object(parser_cian, "session"), \
+                mock.patch.object(parser_cian, "cities_to_collect", return_value=[]), \
+                mock.patch.object(parser_cian, "API_CITIES", []), \
+                mock.patch.object(parser_cian.os.path, "exists", return_value=False), \
+                mock.patch.object(parser_cian.os, "makedirs"), \
+                mock.patch.object(parser_cian.jsonstore, "dump_atomic"), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            parser_cian.main()
+        setter.assert_called_once_with(os.path.join("data", "cian_api_state.json"))
+        self.assertIn("ИТОГ: объектов=0", out.getvalue())
+
     def test_small_wait_is_slept(self):
         parser_cian.api_note(self.now)
         self.now += 1

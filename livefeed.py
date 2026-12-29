@@ -326,9 +326,10 @@ def card_html(item):
         '<div class="muted">этаж {floor} из {floors} · опубликован {published}'
         ' ({age}){latency} · виден в сборе: {seen}</div>'
         '<div class="quality {status}">{qlabel}: {reason}</div>'
-        '<div class="actions">{call}'
+        '<div class="actions">{call}{check}'
         '<a class="open" href="{url}" target="_blank" rel="noopener">'
-        'Объявление на {source} ↗</a></div>{cut}{desc}'
+        'Объявление на {source} ↗</a></div>'
+        '<div class="object-slot"></div>{cut}{desc}'
         '</article>'
     ).format(
         status=quality["status"], url=html.escape(item["url"], quote=True),
@@ -348,6 +349,7 @@ def card_html(item):
         qlabel=html.escape(quality["label"]),
         reason=html.escape(quality["reason"]),
         call=call,
+        check='<button type="button" class="objcheck">Проверить объект</button>',
         source={"cian": "ЦИАН", "yandex": "Яндекс"}.get(item.get("source"), "площадке"),
         cut=cut,
         desc='<p class="desc">%s</p>' % description if description else "")
@@ -361,6 +363,95 @@ def _age_text(hours):
     if hours < 48:
         return "%d ч назад" % round(hours)
     return "%d сут назад" % round(hours / 24.0)
+
+
+# --- «Проверить объект»: публичная карточка Росреестра (блок 4.3 и 4.5) --------
+# Данные — rosreestr.check: кадастровый номер, площадь, стоимость, статус
+# учёта. Чего в бесплатных данных нет — сказано прямо, в каждой карточке.
+
+EGRN_NOTE = ("Обременения и аресты — только в выписке ЕГРН (госпошлина; заказывает "
+             "собственник или риэлтор). ФИО собственника — из ЕГРН и только с "
+             "согласия человека. «Экспресс-проверка Домклик» — сторонний сервис "
+             "со входом по телефону, здесь не выполняется.")
+
+
+def _object_rows(result):
+    """[(подпись, значение)] — квартира, затем дом; только то, что пришло."""
+    rows = []
+    premise, building = result.get("premise") or {}, result.get("building") or {}
+    if premise:
+        rows.append(("Квартира, кадастровый №", premise["cadnum"]))
+        if premise["area"] is not None:
+            rows.append(("Площадь по ЕГРН", fmt_num(premise["area"]) + " м²"))
+        if premise["floor"]:
+            rows.append(("Этаж по ЕГРН", premise["floor"]))
+        if premise["status"]:
+            rows.append(("Статус учёта", premise["status"]))
+        if premise["ownership_type"]:
+            rows.append(("Форма собственности", premise["ownership_type"]))
+        if premise["cost_value"] is not None:
+            extra = ""
+            if premise["cost_index"]:
+                extra = " (%s ₽/м²)" % fmt_price(premise["cost_index"])[:-2]
+            rows.append(("Кадастровая стоимость", fmt_price(premise["cost_value"]) + extra))
+        if premise["registration_date"]:
+            rows.append(("Поставлен на учёт", premise["registration_date"]))
+        if premise["cancel_date"]:
+            rows.append(("Аннулирован", premise["cancel_date"]))
+    if building:
+        rows.append(("Дом, кадастровый №", building["cadnum"]))
+        details = [part for part in (
+            ("%s эт." % building["floors"]) if building["floors"] else "",
+            ("%s г." % building["year"]) if building["year"] else "",
+            building["materials"], building["purpose"]) if part]
+        if details:
+            rows.append(("Дом", ", ".join(details)))
+        if building["cost_value"] is not None:
+            rows.append(("Кадастровая стоимость дома", fmt_price(building["cost_value"])))
+    return rows
+
+
+def _object_flags(result):
+    """Флаги сверки с объявлением: площадь (4.3) и этаж."""
+    parts = []
+    area = result.get("area") or {}
+    if area.get("status") == "match":
+        parts.append('<p class="ok">Площадь по ЕГРН совпадает с объявлением — %s м²</p>'
+                     % fmt_num(area["declared"]))
+    elif area.get("status") == "mismatch":
+        parts.append('<p class="flag">Несовпадение площади: в объявлении %s м², по ЕГРН '
+                     '%s м² (%+.1f м²) — уточнить у собственника: возможна перепланировка '
+                     'или в объявлении другая квартира</p>'
+                     % (fmt_num(area["declared"]), fmt_num(area["cadastral"]), area["diff"]))
+    floor = result.get("floor") or {}
+    if floor.get("status") == "mismatch":
+        parts.append('<p class="flag">Этаж не совпадает: в объявлении %s, по ЕГРН %s — '
+                     'проверьте, та ли это квартира</p>'
+                     % (fmt_num(floor["declared"]), fmt_num(floor["actual"])))
+    return "".join(parts)
+
+
+def object_card_html(result):
+    """Панель «Росреестр» под лотом: данные, флаги, честная строка о выписке."""
+    rows = _object_rows(result)
+    note = ('<p class="muted">%s</p>' % html.escape(result["note"])) \
+        if result.get("note") else ""
+    if rows:
+        definition = "".join("<dt>%s</dt><dd>%s</dd>" % (html.escape(label),
+                                                         html.escape(value))
+                             for label, value in rows)
+        body = _object_flags(result) + "<dl>" + definition + "</dl>" + note
+    elif result.get("candidates"):
+        items = "".join("<li>%s</li>" % html.escape(str(item.get("cadnum") or ""))
+                        for item in result["candidates"][:5])
+        body = ('<p>Кадастровые номера по этому адресу (поиск Росреестра):</p>'
+                '<ul>%s</ul>%s' % (items, note))
+    else:
+        body = '<p class="flag">%s</p>' % html.escape(
+            result.get("note") or "Росреестр не нашёл объект по этому адресу")
+    return ('<div class="object"><p class="object-title">Росреестр · публичные данные · '
+            '%s МСК</p>%s<p class="muted egrn">%s</p></div>'
+            % (html.escape(msk(result.get("checked_at"))), body, html.escape(EGRN_NOTE)))
 
 
 def _summary(feed):
@@ -430,6 +521,22 @@ LIVE_STYLE = """
     border-radius: 12px; padding: 1.2rem 1rem; color: var(--muted); }
   .empty b { color: var(--text); }
   .error { color: var(--busy); font-weight: 600; }
+  .objcheck { font-size: .9rem; padding: .35rem .7rem; }
+  .object-slot { margin-top: .45rem; }
+  .object { background: var(--bg); border: 1px dashed var(--border);
+    border-radius: 10px; padding: .55rem .8rem .6rem; font-size: .93rem; }
+  .object-title { margin: 0 0 .25rem; font-weight: 600; }
+  .object dl { margin: .2rem 0 0; display: grid; grid-template-columns: max-content 1fr;
+    gap: .12rem .9rem; }
+  .object dt { color: var(--muted); }
+  .object dd { margin: 0; }
+  .object ul { margin: .2rem 0; padding-left: 1.2rem; }
+  .object .ok { color: var(--clean); font-weight: 600; margin: 0 0 .25rem; }
+  .object .flag { color: var(--busy); font-weight: 600; margin: 0 0 .25rem; }
+  .object .egrn { margin: .45rem 0 0; font-size: .85rem; }
+  .object-form { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center;
+    font-size: .95rem; }
+  .object-form input { width: 8rem; }
   input { font-size: 1rem; padding: .45rem .6rem; border-radius: 8px;
     border: 1px solid var(--border); }
   form.inline { display: flex; gap: .5rem; margin: 1rem 0; }
@@ -446,6 +553,11 @@ LIVE_SCRIPT = """
   try { JSON.parse(localStorage.getItem(key) || '[]').forEach(function (u) { seen[u] = 1; }); } catch (e) {}
   var urls = {}; feed.items.forEach(function (item) { urls[item.url] = 1; });
   var started = false;
+  // «Проверить объект»: карточка Росреестра по адресу лота. Номер квартиры
+  // вводит риэлтор — в адресе объявления его нет. Ответ рендерит сервер
+  // (/api/object-check); готовые карточки переживают перерисовку ленты.
+  var checks = {};   // url -> готовая карточка
+  var flats = {};    // url -> последний введённый номер квартиры
   // непрочитанные — только в «Новых»: в архив и вторую волну лоты приходят
   // с возрастом, а не как новость
   var track = feed.tab === 'new';
@@ -493,8 +605,22 @@ LIVE_SCRIPT = """
         if (node) { node.classList.add('flash'); }
       });
       notify(added);
+      restoreChecks();
     }
     paint();
+  }
+  function restoreChecks() {
+    Array.prototype.forEach.call(list.querySelectorAll('.lot'), function (node) {
+      var slot = node.querySelector('.object-slot');
+      if (slot && checks[node.dataset.url]) { slot.innerHTML = checks[node.dataset.url]; }
+    });
+  }
+  function objectFail(slot, message) {
+    slot.innerHTML = '';
+    var line = document.createElement('p');
+    line.className = 'flag';
+    line.textContent = 'не получилось: ' + message;
+    slot.appendChild(line);
   }
   function emptyText(tab) {
     if (tab === 'new') { return '<b>Новых собственников нет.</b> Лента обновится сама, ' +
@@ -550,6 +676,44 @@ LIVE_SCRIPT = """
   list.addEventListener('click', function (event) {
     var node = event.target.closest('.lot');
     if (node) { mark(node.dataset.url); }
+    var button = event.target.closest('.objcheck');
+    if (!button || !node) { return; }
+    var slot = node.querySelector('.object-slot');
+    if (!slot) { return; }
+    // повторный клик по кнопке сворачивает панель
+    if (slot.innerHTML) { slot.innerHTML = ''; return; }
+    slot.innerHTML = '<form class="object-form">квартира № ' +
+      '<input name="flat" inputmode="numeric" maxlength="5" placeholder="из объявления" autocomplete="off">' +
+      '<button type="submit">Проверить</button>' +
+      '<span class="muted">пусто — проверить только дом</span></form>';
+    var input = slot.querySelector('input');
+    input.value = flats[node.dataset.url] || '';
+    input.focus();
+  });
+  list.addEventListener('submit', async function (event) {
+    var form = event.target.closest('.object-form');
+    if (!form) { return; }
+    event.preventDefault();
+    var node = form.closest('.lot');
+    var url = node.dataset.url;
+    var flat = form.querySelector('input').value.trim();
+    var slot = node.querySelector('.object-slot');
+    flats[url] = flat;
+    slot.innerHTML = '<p class="muted">спрашиваю Росреестр…</p>';
+    try {
+      var response = await fetch('/api/object-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ url: url, flat: flat }) });
+      if (response.status === 401) { window.location.reload(); return; }
+      var data = await response.json();
+      if (!response.ok) { throw new Error(data.error || ('HTTP ' + response.status)); }
+      checks[url] = data.html;
+      slot.innerHTML = data.html;
+    } catch (error) {
+      objectFail(slot, error.message);
+    }
   });
   paint();
   loop();

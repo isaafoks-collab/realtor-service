@@ -504,6 +504,9 @@ def collect_order(cities, hot="Одинцово", now=None, batch=STANDALONE_BAT
 
 def main():
     print("[INFO] Парсер ЦИАН v15 стартует")
+    # одиночный запуск (оркестратор, руки) делит с конвейером паузу после капчи:
+    # тот же файл состояния дозатора (29.12.2026)
+    set_api_state_file(os.path.join("data", "cian_api_state.json"))
     sess = session()
     sess.headers.update(BASE_HEADERS)
     listings, owners, seen = OrderedDict(), OrderedDict(), set()

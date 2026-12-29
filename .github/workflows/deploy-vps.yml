@@ -40,6 +40,8 @@ on:
       - "livefeed.py"
       - "lotquality.py"
       - "scoring.py"
+      # блок 4.3/4.5 (29.12.2026): публичная карточка Росреестра (корень — в deploy/)
+      - "rosreestr.py"
       # План B: связка заявки собственника с лотом
       - "lead_link.py"
       - "daily_digest.py"

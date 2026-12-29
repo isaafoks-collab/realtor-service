@@ -12,6 +12,9 @@ API:
     GET /status — журнал прогонов парсера, тревоги, сводка (по коду доступа)
     GET /live — лента новых собственников: новые, архив, вторая волна;
         обновление долгим опросом /api/live (по коду доступа)
+    POST /api/object-check {url, flat} — публичная карточка Росреестра для
+        лота из ленты: кадастровый номер, площадь, стоимость, флаг расхождения
+        площади с объявлением (по коду доступа; rosreestr.py)
 Страница / по умолчанию показывает собственников за последние 48 часов
 (выбор «Свежесть»: 48 часов · 7 суток · 30 суток · всё время).
 
@@ -38,6 +41,7 @@ import alerts
 import daily_digest
 import db_schema
 import livefeed
+import rosreestr
 import runlog
 import watchdog_db
 from owner_classifier import OWNER_SQL
@@ -1060,6 +1064,35 @@ def render_status_login(message=""):
     return _fill(STATUS_LOGIN, {"STYLE": STATUS_STYLE, "MESSAGE": block})
 
 
+def object_check(db_path, url, flat, refresh=False):
+    """Карточка Росреестра для лота из базы: адрес, площадь, этаж и кадастровый
+    номер (если он есть в объявлении) берутся из строки лота. Возвращает
+    (код HTTP, тело): 200 — карточка, 404 — лота нет, 422 — проверять нечего."""
+    if not url:
+        return 422, {"error": "не указан лот"}
+    conn = sqlite3.connect(db_path, timeout=5)
+    try:
+        row = conn.execute(
+            "SELECT city, address, cadastral_number, "
+            "COALESCE(total_area, area) AS total_area, "
+            "COALESCE(floor_number, floor) AS floor_number "
+            "FROM listings WHERE url = ?", (url,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return 404, {"error": "лот не найден в базе"}
+    city, address, cadnum, area, floor = row
+    address = str(address or "").strip()
+    if not address or address in ("-", DASH):
+        if not rosreestr.valid_cadnum(cadnum):
+            return 422, {"error": "в лоте нет адреса — проверка невозможна"}
+    elif city and str(city).lower() not in address.lower():
+        address = "%s, %s" % (city, address)
+    result = rosreestr.check(db_path, address, flat, declared_area=area,
+                             declared_floor=floor, refresh=refresh, cadnum=cadnum)
+    return 200, {"html": livefeed.object_card_html(result), "result": result}
+
+
 # --- HTTP -------------------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
@@ -1145,6 +1178,12 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/live":
             try:
                 self._login("/live", livefeed.render_login)
+            except Exception as error:  # noqa: BLE001 - отдаём ошибку, а не молчим
+                self._send(500, "ошибка: %s" % error, "text/plain")
+            return
+        if parsed.path == "/api/object-check":
+            try:
+                self._api_object_check()
             except Exception as error:  # noqa: BLE001 - отдаём ошибку, а не молчим
                 self._send(500, "ошибка: %s" % error, "text/plain")
             return
@@ -1321,6 +1360,32 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(min(livefeed.POLL_TICK, left))
         feed = livefeed.build(self.db_path, tab=tab, city=city)
         self._send(200, json.dumps(feed, ensure_ascii=False),
+                   "application/json", no_store=True)
+
+    # --- «Проверить объект»: публичная карточка Росреестра (блок 4.3 и 4.5) ---
+    # Номер квартиры вводит риэлтор: в адресе объявления его нет. Данные —
+    # бесплатные публичные сервисы Росреестра (rosreestr.py); карточку рендерит
+    # сервер, страница вставляет её готовой. Вход — та же сессия, что /live.
+
+    def _api_object_check(self):
+        if self.app.session_from_cookie(self.headers.get("Cookie")) is None:
+            self._send(401, json.dumps({"error": "нужен код доступа"},
+                                       ensure_ascii=False), "application/json",
+                       no_store=True)
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if 0 < length <= 4096 else b""
+        try:
+            payload = json.loads(raw.decode("utf-8") or "{}")
+        except ValueError:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        status, body = object_check(
+            self.db_path, str(payload.get("url") or "")[:500],
+            str(payload.get("flat") or "")[:8],
+            refresh=payload.get("refresh") is True)
+        self._send(status, json.dumps(body, ensure_ascii=False),
                    "application/json", no_store=True)
 
 

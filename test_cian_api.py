@@ -9,6 +9,8 @@ import copy
 import datetime
 import io
 import os
+import pathlib
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -53,6 +55,8 @@ def reset_api():
     parser_cian._api["stamps"].clear()
     parser_cian._api["until"] = 0.0
     parser_cian._api["reason"] = ""
+    parser_cian._api["streak"] = 0
+    parser_cian.set_api_state_file(None)
 
 
 class FakeSession:
@@ -293,6 +297,79 @@ class TestFetchApi(NoPause):
         # ждать освобождения бюджета пришлось бы 3600 секунд — не ждём в цикле
         self.assertIsNone(self.fetch(session, max_wait=30.0))
         self.assertEqual(session.bodies, [])
+
+    # --- состояние дозатора между процессами (29.12.2026) -------------------
+
+    CAPTCHA = ("<!doctype html><html><head><title>Captcha - база объявлений "
+               "ЦИАН</title></head></html>")
+
+    def state_file(self):
+        folder = tempfile.mkdtemp(prefix="cian_api_")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        parser_cian.set_api_state_file(os.path.join(folder, "cian_api_state.json"))
+        self.addCleanup(parser_cian.set_api_state_file, None)
+        return parser_cian._api_state_file
+
+    def new_process(self):
+        """Память дозатора пуста, как в только что запущенном процессе цикла."""
+        parser_cian._api["stamps"].clear()
+        parser_cian._api["until"] = 0.0
+        parser_cian._api["reason"] = ""
+        parser_cian._api["streak"] = 0
+
+    def captcha_fetch(self):
+        session = FakeSession([response(200, text=self.CAPTCHA, kind="text/html;charset=UTF-8")])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(self.fetch(session))
+
+    def test_captcha_pause_survives_the_cycle_process(self):
+        # 29.12.2026: циклы конвейера идут дочерними процессами; пауза, жившая
+        # только в памяти процесса, терялась с его выходом — следующий цикл
+        # через минуту снова стучался в API и получал ту же капчу (2644 раза
+        # за трое суток). Пауза и её причина — в файле, общий для всех циклов.
+        self.state_file()
+        self.captcha_fetch()
+        self.new_process()                           # память пуста, как в новом процессе
+        self.assertGreater(parser_cian.api_blocked(self.now), 59 * 60)
+        self.assertEqual(parser_cian.api_status()[1], "капча")
+        # пока пауза — в сеть не ходим
+        session = FakeSession([response(200, {"data": {}})])
+        self.assertIsNone(self.fetch(session))
+        self.assertEqual(session.bodies, [])
+
+    def test_requests_of_the_previous_cycle_count_toward_the_budget(self):
+        self.state_file()
+        parser_cian.api_note(self.now)
+        self.new_process()
+        self.assertAlmostEqual(parser_cian.api_wait(self.now + 1), 3.0)
+        self.assertEqual(len(parser_cian._api["stamps"]), 1)
+        self.assertAlmostEqual(parser_cian.api_wait(self.now + 10), 0.0)
+
+    def test_each_next_captcha_lengthens_the_pause_up_to_six_hours(self):
+        # свежий запрос на заблокированный IP лишь продлевает блокировку:
+        # 60 → 120 → … → 360 минут, пока ЦИАН не ответит по-настоящему
+        self.state_file()
+        minutes = 0
+        for streak in range(1, 8):
+            self.now += minutes * 60 + 1
+            self.captcha_fetch()
+            minutes = min(60 * streak, parser_cian.API_BLOCK_MAX_MINUTES)
+            self.new_process()
+            self.assertAlmostEqual(parser_cian.api_blocked(self.now), minutes * 60)
+        self.assertEqual(parser_cian.API_BLOCK_MAX_MINUTES, 360)
+        # успешный ответ снимает серию: следующая капча — снова час
+        self.now += minutes * 60 + 1
+        self.assertEqual(self.fetch(FakeSession([response(200, {"data": {"offersSerialized": []}})])), [])
+        self.new_process()
+        self.assertEqual(parser_cian._api["streak"], 0)
+        self.captcha_fetch()
+        self.assertAlmostEqual(parser_cian.api_blocked(self.now), 60 * 60)
+
+    def test_broken_state_file_does_not_break_the_doser(self):
+        path = self.state_file()
+        pathlib.Path(path).write_text("{не json", encoding="utf-8")
+        self.assertEqual(parser_cian.api_wait(self.now), 0.0)
+        self.assertEqual(self.fetch(FakeSession([response(200, {"data": {}})])), [])
 
     def test_small_wait_is_slept(self):
         parser_cian.api_note(self.now)

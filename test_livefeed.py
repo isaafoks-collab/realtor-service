@@ -34,9 +34,9 @@ NOW = datetime.datetime(2026, 12, 24, 0, 30, tzinfo=datetime.timezone.utc)
 SHARED = "+79990000001"
 
 
-def insert(conn, url, hours_ago, city="Одинцово", phone=None, **extra):
+def insert(conn, url, hours_ago, city="Одинцово", phone=None, now=NOW, **extra):
     """Строка listings: собственник, опубликованный hours_ago назад."""
-    stamp = (NOW - datetime.timedelta(hours=hours_ago)).isoformat()
+    stamp = (now - datetime.timedelta(hours=hours_ago)).isoformat()
     row = dict(city=city, price=5_000_000, rooms=2, total_area=50.0,
                floor_number=3, floors_count=9, address="ул. Можайская, 7",
                phone=phone, published_at=stamp, detected_at=stamp,
@@ -220,9 +220,12 @@ class HttpCase(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="live_http_")
         cls.db = os.path.join(cls.tmp, "listings.db")
+        # сервер считает возраст лота по настоящим часам — дата фикстуры идёт
+        # вместе с ними, иначе тест стареет с календарём (умер 29.12.2026)
+        cls.now = datetime.datetime.now(datetime.timezone.utc)
         conn = sqlite3.connect(cls.db)
         db_schema.ensure(conn)
-        cls.url = insert(conn, lot(1), 0.5, phone="+79990000002")
+        cls.url = insert(conn, lot(1), 0.5, phone="+79990000002", now=cls.now)
         conn.close()
         cls.old_access = (access.DB_PATH, os.environ.get("ACCESS_LOG"))
         access.DB_PATH = os.path.join(cls.tmp, "access.db")
@@ -310,7 +313,7 @@ class HttpCase(unittest.TestCase):
             time.sleep(0.6)
             conn = sqlite3.connect(self.db)
             try:
-                insert(conn, lot(2), 0.2, phone="+79990000003")
+                insert(conn, lot(2), 0.2, phone="+79990000003", now=self.now)
             finally:
                 conn.close()
         with mock.patch.object(livefeed, "POLL_TICK", 0.05), \

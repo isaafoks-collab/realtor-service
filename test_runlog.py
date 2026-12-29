@@ -667,6 +667,18 @@ class SupervisorCase(EnvCase):
         self.assertEqual(runner._PARENT_PID, os.getppid())
         self.assertIn("[ОШИБКА] цикл: RuntimeError: сеть упала", out.getvalue())
 
+    def test_child_body_shares_the_cian_limiter_through_a_file(self):
+        # 29.12.2026: пауза ЦИАН после капчи жила в памяти процесса цикла и
+        # терялась с его выходом — теперь состояние дозатора лежит в файле
+        import parser_cian
+        self.enterContext(mock.patch.object(runner, "ROOT", self.tmp))
+        self.enterContext(mock.patch.object(runner, "run_cycle", lambda cfg, root: None))
+        self.addCleanup(parser_cian.set_api_state_file, None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.run_in_child(), 0)
+        self.assertEqual(parser_cian._api_state_file,
+                         os.path.join(self.tmp, "data", "cian_api_state.json"))
+
     def test_cycle_command_runs_in_a_real_child_process(self):
         # настоящий запуск «python runner.py цикл» с пустым конфигом: ничего
         # не собирает, не читает буфер, выходит с кодом 0

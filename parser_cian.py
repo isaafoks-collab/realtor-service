@@ -46,20 +46,68 @@ API_CITIES = [("Москва", 1), ("Санкт-Петербург", 2), ("Ек�
 API_BUDGET_PER_HOUR = 40
 API_MIN_GAP = 4.0
 API_BLOCK_MINUTES = 60
-_api = {"stamps": deque(), "until": 0.0, "reason": ""}
+# Каждая следующая капча подряд (без успешного ответа между ними) удлиняет
+# паузу на час, до этого предела (29.12.2026).
+API_BLOCK_MAX_MINUTES = 360
+_api = {"stamps": deque(), "until": 0.0, "reason": "", "streak": 0}
+# Файл, где дозатор хранит отметки между процессами (None — только в памяти).
+# 29.12.2026: циклы конвейера идут дочерними процессами (runner.spawn_cycle), и
+# пауза после капчи, жившая лишь в памяти процесса, терялась с его выходом —
+# следующий цикл через минуту снова стучался в API и получал ту же капчу:
+# 2644 капчи за трое суток (27–29.12.2026) и ни одного ответа ЦИАН.
+_api_state_file = None
+
+
+def set_api_state_file(path):
+    """Файл состояния дозатора: запросы за час, пауза, её причина, серия капч.
+    Раннер задаёт его в процессе каждого цикла — так пауза переживает цикл."""
+    global _api_state_file
+    _api_state_file = path
+
+
+def _api_load():
+    path = _api_state_file
+    if not path or not os.path.exists(path):
+        return
+    try:
+        with open(path, encoding="utf-8") as handle:
+            state = json.load(handle)
+        _api["stamps"] = deque(float(stamp) for stamp in state.get("stamps") or [])
+        _api["until"] = float(state.get("until") or 0.0)
+        _api["reason"] = str(state.get("reason") or "")
+        _api["streak"] = int(state.get("streak") or 0)
+    except (OSError, ValueError, TypeError):
+        pass      # битый или нечитаемый файл — считаем по тому, что в памяти
+
+
+def _api_save():
+    if not _api_state_file:
+        return
+    try:
+        jsonstore.dump_atomic(_api_state_file, {
+            "stamps": list(_api["stamps"]), "until": _api["until"],
+            "reason": _api["reason"], "streak": _api["streak"]}, indent=1)
+    except Exception:
+        pass      # файл состояния второстепенен: в памяти дозатор считает дальше
+
 
 def api_blocked(now=None):
     """Сколько секунд осталось паузы API (0 — можно ходить)."""
+    _api_load()
     return max(0.0, _api["until"] - (time.time() if now is None else now))
+
 
 def api_block(minutes, reason, now=None):
     _api["until"] = (time.time() if now is None else now) + minutes * 60
     _api["reason"] = reason
+    _api_save()
+
 
 def api_wait(now=None, budget=API_BUDGET_PER_HOUR, gap=API_MIN_GAP):
     """Сколько секунд ждать до следующего запроса, чтобы остаться в бюджете
     и промежутке. Вызовивший решает: подождать или уступить место городу
     поточнее (Одинцову) и прийти следующим циклом."""
+    _api_load()
     now = time.time() if now is None else now
     stamps = _api["stamps"]
     while stamps and now - stamps[0] >= 3600:
@@ -71,9 +119,11 @@ def api_wait(now=None, budget=API_BUDGET_PER_HOUR, gap=API_MIN_GAP):
         wait = max(wait, 3600 - (now - stamps[0]))
     return wait
 
+
 def api_note(now=None):
     """Запрос отправлен — записать момент."""
     _api["stamps"].append(time.time() if now is None else now)
+    _api_save()
 
 def captcha_response(resp):
     """ЦИАН отдаёт страницу капчи с HTTP 200 — это не JSON, а блокировка."""
@@ -83,6 +133,7 @@ def captcha_response(resp):
 
 def api_status():
     """Кортеж для /status: (пауза_сек, причина, запросов_за_час)."""
+    _api_load()
     now = time.time()
     stamps = [s for s in _api["stamps"] if now - s < 3600]
     return api_blocked(now), _api["reason"], len(stamps)
@@ -174,9 +225,13 @@ def fetch_api(sess, body, label, now=time.time, sleep=time.sleep, max_wait=30.0)
         return None
     api_note(now())
     if captcha_response(r):
-        api_block(API_BLOCK_MINUTES, "капча", now())
+        # капча подряд (без успешного ответа между ними) — пауза длиннее:
+        # свежий запрос на заблокированный IP лишь продлевает блокировку
+        _api["streak"] = int(_api.get("streak") or 0) + 1
+        minutes = min(API_BLOCK_MINUTES * _api["streak"], API_BLOCK_MAX_MINUTES)
+        api_block(minutes, "капча", now())
         print("[БЛОК] %s: ЦИАН отдал страницу капчи — пауза API на %d минут" % (
-            label, API_BLOCK_MINUTES))
+            label, minutes))
         return None
     if r.status_code != 200:
         if r.status_code in RETRY_STATUS:
@@ -184,10 +239,14 @@ def fetch_api(sess, body, label, now=time.time, sleep=time.sleep, max_wait=30.0)
         print("[WARN] %s: HTTP %d" % (label, r.status_code))
         return None
     try:
-        return offers_of(r.json())
+        offers = r.json()
     except ValueError:
         print("[WARN] %s: ответ не JSON" % label)
         return None
+    if _api.get("streak"):
+        _api["streak"] = 0
+        _api_save()
+    return offers_of(offers)
 
 def owner_ids_from_html(text):
     matches = list(re.finditer(r"/sale/flat/(\d+)/", text))

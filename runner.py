@@ -672,6 +672,10 @@ def run_in_child():
         _PARENT_PID = int(os.environ.get("REALTOR_RUNNER_PARENT") or 0) or None
     except ValueError:
         _PARENT_PID = None
+    # Дозатор запросов к API ЦИАН — общий для всех циклов: пауза после капчи
+    # не должна теряться с выходом процесса (29.12.2026).
+    import parser_cian
+    parser_cian.set_api_state_file(os.path.join(ROOT, "data", "cian_api_state.json"))
     try:
         run_cycle(load_config(), ROOT)
     except Exception as e:  # H2: любое падение — с контекстом в лог

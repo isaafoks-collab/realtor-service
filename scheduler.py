@@ -1,5 +1,10 @@
 ﻿# -*- coding: utf-8 -*-
-"""Планировщик: раз в N часов — ЦИАН, Яндекс, конвертер, анти-фильтр, отчёт."""
+"""Планировщик: раз в N часов — Яндекс, конвертер, анти-фильтр, отчёт.
+
+Шаг ЦИАН (parser_cian.py) выключен 30.12.2026 по приказу мастера: с 25.12
+ЦИАН отдаёт нашему клиенту страницу капчи с любого IP, до 40 запросов четыре
+раза в сутки только кормят антибот. Вернуть шаг — отдельной командой мастера,
+после переделки клиента (запись 30.12 в .state/phase_log.md)."""
 import subprocess, sys, time, random
 from datetime import datetime
 
@@ -43,7 +48,7 @@ def report():
 print("планировщик запущен, цикл каждые %d ч. Ctrl+C — стоп." % INTERVAL_HOURS)
 while True:
     print("=" * 50)
-    for script in ("parser_cian.py", "parser_yandex.py", "json_to_db.py"):
+    for script in ("parser_yandex.py", "json_to_db.py"):   # ЦИАН выключен, см. шапку
         run(script)
         time.sleep(random.uniform(20, 60))
     report()

@@ -30,8 +30,23 @@ from contacts import address_of
 from geo import foreign_hub
 import jsonstore
 
+
+def profile_chrome_major(fallback="152"):
+    """Старшая версия Chrome в TLS-профиле curl_cffi (псевдоним «chrome»)."""
+    try:
+        from curl_cffi.requests.impersonate import DEFAULT_CHROME, REAL_TARGET_MAP
+        found = re.search(r"chrome(\d+)",
+                          str(REAL_TARGET_MAP.get("chrome") or DEFAULT_CHROME or ""))
+    except Exception:
+        found = None
+    return found.group(1) if found else fallback
+
+
+# UA обязан совпадать по версии с отпечатком и sec-ch-ua (в 0.17.0 «chrome» —
+# Chrome 152). С 25.12.2026 ЦИАН отдаёт капчу клиенту с UA «Chrome 126» при
+# отпечатке Chrome 152 (запись 30.12), поэтому версия берётся у библиотеки.
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+      "(KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36" % profile_chrome_major())
 BASE_HEADERS = {"User-Agent": UA, "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
                 "Content-Type": "application/json", "Referer": "https://www.cian.ru/"}
 API_URL = "https://api.cian.ru/search-offers/v2/search-offers-desktop/"

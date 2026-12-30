@@ -10,6 +10,7 @@ import datetime
 import io
 import os
 import pathlib
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -706,6 +707,57 @@ class TestRunnerLimits(unittest.TestCase):
                 redirect_stdout(out):
             runner.check_disk()          # ошибка ленты цикл не роняет
         self.assertIn("[ОШИБКА] проверка диска: OSError", out.getvalue())
+
+
+class TestUserAgent(unittest.TestCase):
+    """UA запросов ЦИАН совпадает по версии с TLS-профилем curl_cffi.
+
+    30.12.2026: клиент с UA «Chrome 126» при отпечатке и sec-ch-ua Chrome 152
+    получал капчу с обоих IP (сервер и ноутбук), а настоящий браузер с того же
+    домашнего IP проходил. Проверка настоящая: запрос уходит на локальный
+    echo-сервер, читаем заголовки, которые увидел бы сайт."""
+
+    def test_ua_major_follows_the_library_profile(self):
+        from curl_cffi.requests import impersonate
+        target = impersonate.resolve_latest_browser_type("chrome")
+        major = re.search(r"chrome(\d+)", target).group(1)
+        self.assertEqual(parser_cian.profile_chrome_major(), major)
+        self.assertIn("Chrome/%s.0.0.0" % major, parser_cian.UA)
+
+    def test_ua_major_falls_back_when_the_library_is_silent(self):
+        with mock.patch.dict("sys.modules", {"curl_cffi.requests.impersonate": None}):
+            self.assertEqual(parser_cian.profile_chrome_major(), "152")
+
+    def test_sent_ua_and_client_hints_agree(self):
+        import http.server
+        import threading
+        import httpclient
+        seen = {}
+
+        class Echo(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.update({k.lower(): v for k, v in self.headers.items()})
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Echo)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            sess = httpclient.session()
+            sess.headers.update(parser_cian.BASE_HEADERS)
+            sess.get("http://127.0.0.1:%d/" % server.server_address[1], timeout=10)
+        finally:
+            server.shutdown()
+            server.server_close()
+        major = re.search(r"Chrome/(\d+)\.", seen["user-agent"]).group(1)
+        hints = re.findall(r'"([^"]+)";v="(\d+)"', seen.get("sec-ch-ua", ""))
+        versions = {version for brand, version in hints
+                    if "Chrome" in brand or "Chromium" in brand}
+        self.assertEqual(versions, {major})
 
 
 if __name__ == "__main__":

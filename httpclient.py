@@ -11,13 +11,17 @@
 """
 import os
 import random
+import re
 import shutil
+import socket
 import ssl
 import time
 
 from curl_cffi import requests, CurlOpt
 
 RETRY_STATUS = {403, 429, 439}
+EGRESS_ENV = "REALTOR_EGRESS_IP"      # второй IP сервера: исходящий адрес парсеров
+_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
 
 
 def _ca_path():
@@ -41,11 +45,39 @@ def certifi_where():
         return ssl.get_default_verify_paths().cafile
 
 
-def session(impersonate="chrome"):
+def address_is_local(ip):
+    """Адрес поднят на интерфейсе этой машины — проба bind UDP-сокета."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.bind((ip, 0))
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
+def session_options():
+    """Параметры curl для сессии парсеров: CA-бандл и исходящий адрес.
+
+    Исходящий адрес — второй IP сервера (30.12.2026, после бана основного
+    адреса в Яндексе): задаётся окружением REALTOR_EGRESS_IP и действует,
+    только когда адрес поднят на интерфейсе; иначе запросы уходят с основного,
+    как раньше. Ноутбук переменной не имеет и ходит с домашнего адреса.
+    Росреестр (rosreestr.nspd_session) собирает свою сессию и не затронут.
+    """
     opts = {}
     ca = _ca_path()
     if ca:
         opts[CurlOpt.CAINFO] = ca.encode()
+    ip = (os.environ.get(EGRESS_ENV) or "").strip()
+    if _IPV4.fullmatch(ip) and address_is_local(ip):
+        opts[CurlOpt.INTERFACE] = ip.encode()
+    return opts
+
+
+def session(impersonate="chrome"):
+    opts = session_options()
     try:
         return requests.Session(impersonate=impersonate, curl_options=opts or None)
     except Exception:

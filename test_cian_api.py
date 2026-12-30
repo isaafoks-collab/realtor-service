@@ -506,9 +506,9 @@ class TestRunnerCollect(unittest.TestCase):
         self.assertEqual(extra["cian_regular_last"], 10000.0)
         # новый обычный город — только через REGULAR_GAP секунд после прошлого
         self.api_calls.clear()
-        self.collect(["Мытищи"], now=10000.0 + 100)
+        self.collect(["Мытищи"], now=10000.0 + runner.REGULAR_GAP / 2)
         self.assertEqual(self.api_calls, [])
-        self.collect(["Мытищи"], now=10000.0 + 200)
+        self.collect(["Мытищи"], now=10000.0 + runner.REGULAR_GAP + 50)
         self.assertEqual(self.api_calls, ["Мытищи"])
 
     def test_city_time_is_the_moment_of_polling(self):
@@ -567,6 +567,11 @@ class TestRunnerCollect(unittest.TestCase):
             done, _, _ = self.collect(["Одинцово", "Химки", "Подольск"], now=10000.0)
         self.assertEqual(self.api_calls, ["Одинцово"])
         self.assertEqual(done, [])
+
+    def test_regular_gap_is_ten_minutes(self):
+        # 30.12.2026: после пожара капч обычные города — не чаще 6 запросов в
+        # час (было 24): режим около 240 запросов в сутки вместо ~700–890
+        self.assertEqual(runner.REGULAR_GAP, 600.0)
 
     def test_spam_of_captcha_pauses_yandex(self):
         done, extra, ran = self.collect(["Одинцово"], now=10000.0)

@@ -63,6 +63,10 @@ DB_PATH = "listings.db"
 # YANDEX_BLOCK_MINUTES: с IP дата-центра проходит лишь запрос из десяти.
 REGULAR_GAP = 150.0
 YANDEX_BLOCK_MINUTES = 15
+# Каждый следующий обход подряд со сплошной капчей удваивает паузу Яндекса,
+# до этого предела (минуты). 29→30.12.2026: 22 обхода подряд через каждые
+# 16 минут получали капчу на всех запросах — ~90 капч в сутки, ни одной страницы.
+YANDEX_BLOCK_MAX_MINUTES = 240
 # Предел конвертации, секунды: обычно она занимает 3–8 минут, а под нагрузкой
 # деплоя не уложилась в 900 — цикл упал по таймауту (17.12.2026).
 CONVERT_TIMEOUT = 1800
@@ -405,6 +409,7 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
     limits = {city: min(city_interval(city, plan), yandex_interval) for city in hot}
     stamps = dict(state.get("yandex") or {})
     block_until = float(state.get("yandex_block_until") or 0)
+    streak = int(state.get("yandex_block_streak") or 0)
     stats_total = dict(state.get("yandex_stats") or {})
     targets = yandex_targets(cities, stamps, clock(), yandex_interval, limits, block_until)
     ran = bool(targets)
@@ -421,11 +426,16 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
             stats_total[key] = stats_total.get(key, 0) + value
         if stats.get("pages"):
             stats_total["last_ok"] = clock()
+            streak = 0
         if not stats.get("pages") and stats.get("blocked"):
-            minutes = float(yandex_cfg.get("block_minutes", YANDEX_BLOCK_MINUTES))
+            # сплошная капча подряд — пауза растёт: 15 → 30 → 60 → 120 → 240 минут;
+            # удачный обход обнуляет серию
+            streak += 1
+            base = float(yandex_cfg.get("block_minutes", YANDEX_BLOCK_MINUTES))
+            minutes = min(base * (2 ** (streak - 1)), YANDEX_BLOCK_MAX_MINUTES)
             block_until = clock() + minutes * 60
-            log("[ЯНДЕКС] капча на всех запросах (%d) — пауза %d минут" % (
-                stats["blocked"], int(minutes)))
+            log("[ЯНДЕКС] капча на всех запросах (%d) — пауза %d минут (серия %d)" % (
+                stats["blocked"], int(minutes), streak))
     if _NOTE_SINK is not None:
         # счётчики сбора — в журнал прогона на сайте (runlog)
         _NOTE_SINK.report.update(
@@ -436,7 +446,8 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
                     "blocked": int(stats.get("blocked") or 0)})
     return done, {"cian_regular_last": last_regular,
                   "cian_collected_at": collected_at, "yandex": stamps,
-                  "yandex_block_until": block_until, "yandex_stats": stats_total}, ran
+                  "yandex_block_until": block_until, "yandex_block_streak": streak,
+                  "yandex_stats": stats_total}, ran
 
 
 def _beat(**kwargs):

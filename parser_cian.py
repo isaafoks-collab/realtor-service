@@ -46,9 +46,11 @@ API_CITIES = [("Москва", 1), ("Санкт-Петербург", 2), ("Ек�
 API_BUDGET_PER_HOUR = 40
 API_MIN_GAP = 4.0
 API_BLOCK_MINUTES = 60
-# Каждая следующая капча подряд (без успешного ответа между ними) удлиняет
-# паузу на час, до этого предела (29.12.2026).
-API_BLOCK_MAX_MINUTES = 360
+# Пауза после капчи — по счёту капч подряд (без успешного ответа между ними):
+# 1 ч, 2, 3, 4, 6, 8, 10, дальше — 12 часов. Свежий запрос по заблокированному
+# IP лишь продлевает блокировку: 29–30.12.2026 паузы в 1–3 часа её не сняли.
+API_BLOCK_SCHEDULE = (60, 120, 180, 240, 360, 480, 600, 720)
+API_BLOCK_MAX_MINUTES = API_BLOCK_SCHEDULE[-1]
 _api = {"stamps": deque(), "until": 0.0, "reason": "", "streak": 0}
 # Файл, где дозатор хранит отметки между процессами (None — только в памяти).
 # 29.12.2026: циклы конвейера идут дочерними процессами (runner.spawn_cycle), и
@@ -95,6 +97,12 @@ def api_blocked(now=None):
     """Сколько секунд осталось паузы API (0 — можно ходить)."""
     _api_load()
     return max(0.0, _api["until"] - (time.time() if now is None else now))
+
+
+def block_minutes(streak):
+    """Пауза после streak-й капчи подряд, минуты (последняя ступень — потолок)."""
+    step = min(max(int(streak or 1), 1), len(API_BLOCK_SCHEDULE))
+    return API_BLOCK_SCHEDULE[step - 1]
 
 
 def api_block(minutes, reason, now=None):
@@ -228,7 +236,7 @@ def fetch_api(sess, body, label, now=time.time, sleep=time.sleep, max_wait=30.0)
         # капча подряд (без успешного ответа между ними) — пауза длиннее:
         # свежий запрос на заблокированный IP лишь продлевает блокировку
         _api["streak"] = int(_api.get("streak") or 0) + 1
-        minutes = min(API_BLOCK_MINUTES * _api["streak"], API_BLOCK_MAX_MINUTES)
+        minutes = block_minutes(_api["streak"])
         api_block(minutes, "капча", now())
         print("[БЛОК] %s: ЦИАН отдал страницу капчи — пауза API на %d минут" % (
             label, minutes))

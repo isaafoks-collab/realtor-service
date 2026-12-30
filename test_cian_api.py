@@ -345,20 +345,27 @@ class TestFetchApi(NoPause):
         self.assertEqual(len(parser_cian._api["stamps"]), 1)
         self.assertAlmostEqual(parser_cian.api_wait(self.now + 10), 0.0)
 
-    def test_each_next_captcha_lengthens_the_pause_up_to_six_hours(self):
+    def test_each_next_captcha_lengthens_the_pause_up_to_twelve_hours(self):
         # свежий запрос на заблокированный IP лишь продлевает блокировку:
-        # 60 → 120 → … → 360 минут, пока ЦИАН не ответит по-настоящему
+        # 1 ч → 2 → 3 → 4 → 6 → 8 → 10 → 12 часов, пока ЦИАН не ответит.
+        # 29–30.12.2026: паузы в 1–3 часа капчу не сняли — нужна длинная тишина
         self.state_file()
         minutes = 0
-        for streak in range(1, 8):
+        for streak, expected in enumerate(parser_cian.API_BLOCK_SCHEDULE, 1):
             self.now += minutes * 60 + 1
             self.captcha_fetch()
-            minutes = min(60 * streak, parser_cian.API_BLOCK_MAX_MINUTES)
+            minutes = expected
             self.new_process()
             self.assertAlmostEqual(parser_cian.api_blocked(self.now), minutes * 60)
-        self.assertEqual(parser_cian.API_BLOCK_MAX_MINUTES, 360)
-        # успешный ответ снимает серию: следующая капча — снова час
+            self.assertEqual(parser_cian._api["streak"], streak)
+        self.assertEqual(parser_cian.API_BLOCK_SCHEDULE, (60, 120, 180, 240, 360, 480, 600, 720))
         self.now += minutes * 60 + 1
+        self.captcha_fetch()                      # дальше потолка пауза не растёт
+        self.assertAlmostEqual(parser_cian.api_blocked(self.now), 720 * 60)
+        self.assertEqual([parser_cian.block_minutes(n) for n in (0, 1, 5, 8, 9, 40, None)],
+                         [60, 60, 360, 720, 720, 720, 60])
+        # успешный ответ снимает серию: следующая капча — снова час
+        self.now += 720 * 60 + 1
         self.assertEqual(self.fetch(FakeSession([response(200, {"data": {"offersSerialized": []}})])), [])
         self.new_process()
         self.assertEqual(parser_cian._api["streak"], 0)
@@ -569,6 +576,36 @@ class TestRunnerCollect(unittest.TestCase):
         self.assertEqual(extra["yandex"], {"Одинцово": 10000.0})
         self.assertEqual(extra["yandex_stats"]["blocked"], 2)
         self.assertIn("Одинцово", done)
+
+    def test_each_next_captcha_walk_doubles_the_yandex_pause(self):
+        # 29→30.12.2026: Яндекс ставил капчу 22 обходам подряд, а пауза всё
+        # время была 15 минут — ~90 капч в сутки и ни одной страницы. Теперь
+        # пауза растёт: 15, 30, 60, 120, 240 минут; удачный обход снимает серию.
+        import parser_yandex
+        minutes, now = 0, 10000.0
+        for streak, expected in enumerate((15, 30, 60, 120, 240, 240), 1):
+            now += minutes * 60 + 60
+            _, extra, ran = self.collect(["Одинцово"], now=now)
+            self.assertTrue(ran)
+            self.assertEqual(extra["yandex_block_streak"], streak)
+            self.assertAlmostEqual(extra["yandex_block_until"], now + expected * 60)
+            minutes = expected
+        self.assertEqual(runner.YANDEX_BLOCK_MAX_MINUTES, 240)
+
+        def ok_yandex(targets, data, log=print, stats=None, attempted=None):
+            if stats is not None:
+                stats["pages"] = 3
+            if attempted is not None:
+                attempted.extend(targets)
+            return 3, 1, []
+
+        now += minutes * 60 + 60                # пауза в 4 часа истекла
+        with mock.patch.object(parser_yandex, "collect_cities", ok_yandex):
+            _, extra, _ = self.collect(["Одинцово"], now=now)
+        self.assertEqual(extra["yandex_block_streak"], 0)
+        _, extra, _ = self.collect(["Одинцово"], now=now + 600)   # снова сплошная капча
+        self.assertEqual(extra["yandex_block_streak"], 1)
+        self.assertAlmostEqual(extra["yandex_block_until"], now + 600 + 15 * 60)
 
     def test_yandex_not_due(self):
         self.state = {"yandex": {"Одинцово": 9900.0}}

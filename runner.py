@@ -417,7 +417,16 @@ def collect(cities, data, root, seen, cfg=None, plan=None, now=None, pace=False)
     block_until = float(state.get("yandex_block_until") or 0)
     streak = int(state.get("yandex_block_streak") or 0)
     stats_total = dict(state.get("yandex_stats") or {})
-    targets = yandex_targets(cities, stamps, clock(), yandex_interval, limits, block_until)
+    # 31.12.2026, решение мастера: Яндекс с серверных IP остановлен полностью —
+    # закрывается вся сеть хостера (AS48347), и второй IP этого не изменил
+    # (12 капч из 12 с двух адресов за 30–31.12). Яндекс собирает только ноутбук
+    # (домашний IP). Выключатель — yandex.enabled: false в config.yaml; паузы и
+    # метки городов в состоянии остаются как были, чтобы вернуть без потерь.
+    if yandex_cfg.get("enabled", True) is False:
+        targets = []
+    else:
+        targets = yandex_targets(cities, stamps, clock(), yandex_interval,
+                                 limits, block_until)
     ran = bool(targets)
     stats = {}
     # метка времени — только городам, до которых обход дошёл: после CAPTCHA_STREAK

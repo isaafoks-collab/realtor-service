@@ -2,7 +2,10 @@
 """Обход Яндекса обрывается после CAPTCHA_STREAK капч подряд, а раннер ставит
 метку времени только городам, до которых обход дошёл (24.12.2026: обход всех
 городов по две капчи длился до 15 минут и задерживал опрос горячего города).
-Офлайн: сессии, ответы и паузы подменены."""
+Офлайн: сессии, ответы и паузы подменены.
+
+31.12.2026, решение мастера: на сервере Яндекс выключен целиком — конфиг
+yandex.enabled: false (закрывается вся сеть хостера)."""
 import contextlib
 import io
 import os
@@ -13,7 +16,10 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import httpclient  # noqa: E402
+import parser_cian  # noqa: E402
 import parser_yandex  # noqa: E402
+import runner  # noqa: E402
 
 CITIES = ["Химки", "Подольск", "Мытищи", "Тверь", "Тула", "Рязань"]
 
@@ -91,6 +97,65 @@ class CaptchaStreakCase(unittest.TestCase):
     def test_streak_is_four(self):
         # две капчи подряд — обычный флейп Яндекса, три — уже похоже на блок
         self.assertEqual(parser_yandex.CAPTCHA_STREAK, 4)
+
+
+class RunnerSwitchCase(unittest.TestCase):
+    """Раннер: yandex.enabled: false — на сервере Яндекс не ходит вовсе."""
+
+    NOW = 1_800_000_000.0
+
+    def collect(self, yandex_cfg):
+        """Один цикл сбора без горячего города: ЦИАН отвечает, сессия и паузы
+        подменены; возвращает (список вызовов обхода Яндекса, состояние)."""
+        walks = []
+
+        def fake_walk(targets, data, log=None, stats=None, attempted=None):
+            walks.append(list(targets))
+            if attempted is not None:
+                attempted.extend(targets)
+            if stats is not None:
+                stats["pages"] = len(targets)
+            return 0, 0, 0
+
+        session = type("S", (), {"headers": {}})()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(
+                runner, "runner_get_last", lambda root: {}))
+            stack.enter_context(mock.patch.object(
+                parser_cian, "region_id_for", lambda city: 1))
+            stack.enter_context(mock.patch.object(
+                parser_cian, "collect_city_api",
+                lambda *args, **kwargs: {"found": 0, "new": 0}))
+            stack.enter_context(mock.patch.object(
+                parser_yandex, "pause", lambda *args, **kwargs: None))
+            stack.enter_context(mock.patch.object(
+                parser_yandex, "collect_cities", fake_walk))
+            stack.enter_context(mock.patch("httpclient.session", lambda **k: session))
+            with contextlib.redirect_stdout(io.StringIO()):
+                done, extra, ran = runner.collect(
+                    ["Химки", "Тверь"], {"listings": {}, "owners": []}, "root",
+                    set(), cfg={"yandex": yandex_cfg}, now=lambda: self.NOW)
+        self.assertEqual(done, ["Химки"])   # ЦИАН ходит как ходил: обычный город один за цикл
+        return walks, extra, ran
+
+    def test_disabled_means_no_yandex_request_at_all(self):
+        walks, extra, ran = self.collect({"enabled": False, "interval_minutes": 60})
+        self.assertEqual(walks, [])                    # ни одного вызова
+        self.assertFalse(ran)
+        # паузы и метки городов раннер не выдумывает: серия 0, паузы нет
+        self.assertEqual((extra["yandex_block_streak"], extra["yandex_block_until"]),
+                         (0, 0.0))
+        self.assertEqual(extra["yandex"], {})
+
+    def test_old_config_without_the_key_still_walks(self):
+        walks, extra, ran = self.collect({"interval_minutes": 60})
+        self.assertEqual(walks, [["Химки", "Тверь"]])
+        self.assertTrue(ran)
+
+    def test_enabled_true_walks(self):
+        walks, extra, ran = self.collect({"enabled": True, "interval_minutes": 60})
+        self.assertEqual(walks, [["Химки", "Тверь"]])
+        self.assertTrue(ran)
 
 
 if __name__ == "__main__":
